@@ -84,6 +84,8 @@ def create_app(config_class=Config):
     app.register_blueprint(getangiru_bp)
     from .api.native_simulation import native_sim_bp
     app.register_blueprint(native_sim_bp, url_prefix='/api/native-simulation')
+    from .api.security_audit import security_audit_bp
+    app.register_blueprint(security_audit_bp, url_prefix='/api/security-audit')
     
     # Resume saved ontology tasks after a web worker restart.
     from .services.ontology_queue import start_worker

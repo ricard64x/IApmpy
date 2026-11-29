@@ -14,6 +14,7 @@ WORKDIR /app
 COPY backend/pyproject.toml backend/uv.lock ./backend/
 RUN cd backend && uv sync --frozen --no-dev --no-install-project
 COPY backend/ ./backend/
+COPY security-audit/ ./security-audit/
 RUN cd backend && uv sync --frozen --no-dev \
     && uv pip install --python /app/backend/.venv/bin/python gunicorn==23.0.0
 COPY locales/ ./locales/
