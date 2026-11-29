@@ -8,6 +8,18 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlsplit
+# The GitHub host runs lightweight tests without backend dependencies.
+# Use a no-network stub only when httpx is absent; the production image
+# exercises the actual installed library in Flask integration tests.
+try:
+    import httpx  # noqa: F401
+except ModuleNotFoundError:
+    import types
+    stub = types.ModuleType("httpx")
+    stub.Client = None
+    stub.TimeoutException = type("TimeoutException", (Exception,), {})
+    stub.TransportError = type("TransportError", (Exception,), {})
+    sys.modules["httpx"] = stub
 
 FILE=Path(__file__).resolve().parents[1]/"backend/app/services/security_exercise.py"
 spec=importlib.util.spec_from_file_location("ndt_exercise",FILE)
