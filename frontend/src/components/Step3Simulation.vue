@@ -91,7 +91,7 @@
       </div>
 
       <div class="action-controls">
-        <button v-if="activeUser?.role === 'administrator'" type="button" class="action-btn primary" @click="router.push({path:'/seguridad',query:{proyecto:projectData?.project_id || ''}})">◈ Solicitar prueba de intrusión</button>
+        <button v-if="['administrator','researcher','analyst'].includes(activeUser?.role)" type="button" class="action-btn primary" @click="router.push({path:'/seguridad',query:{proyecto:projectData?.project_id || ''}})">◈ Solicitar prueba de intrusión</button>
         <button
           v-if="runStatus.runner_status !== 'failed'"
           class="action-btn primary"
