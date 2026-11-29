@@ -256,6 +256,11 @@ def install_auth(app):
         # cannot silently become cross-user access paths.
         if is_admin():
             return None
+        # Every security-exercises handler performs its own strict grant and
+        # case-owner verification, including the researcher role. This is not
+        # a generic authenticated API pass-through.
+        if request.path.startswith("/api/security-exercises/") and user["role"] == "researcher":
+            return None
         path = request.path.removeprefix("/api/")
         sections = path.split("/")
         refs = []
