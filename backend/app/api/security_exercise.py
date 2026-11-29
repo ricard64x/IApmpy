@@ -187,7 +187,10 @@ def create_case():
         if project_id is not None:
             if not isinstance(project_id, str) or not PROJECT_RE.fullmatch(project_id):
                 raise AssessmentInvalid("Proyecto Tenonderã inválido.")
-            if not can_access_project(project_id):
+            # For researchers, the exact administrator mandate is the sole
+            # exercise-only permission for a shared project. Other project
+            # APIs retain their original ownership controls.
+            if _admin() and not can_access_project(project_id):
                 return _err("Proyecto no disponible para este usuario.", 404)
         task_id = body.get("task_id") or None
         if task_id is not None and (type(task_id) is not int or not 1 <= task_id <= 2_000_000_000):
