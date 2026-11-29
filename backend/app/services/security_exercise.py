@@ -68,7 +68,9 @@ def threat_model(target: str, objective: str, context: dict | None = None) -> di
         return {
             "id": key, "label": label, "stride": category,
             "hypothesis": hypothesis,
-            "risk": 9 - n, "confidence": "hipótesis",
+            "risk": min(10, 9 - n + (1 if context.get("signals", {}).get(key, 0) > 0 else 0)),
+            "priority_source": "indicios_getangiru_sin_verificar" if context.get("signals", {}).get(key, 0) > 0 else "matriz_stride",
+            "confidence": "hipótesis",
             "perspective": perspective, "state": "no_ejecutado",
             "evidence": [], "real_origin": False,
         }
@@ -91,7 +93,7 @@ def getangiru_context(project_id: str | None, target: str, *, consent: bool = Fa
     Project ownership must already have been checked by the Flask caller.
     """
     context = {"engine": "stride_reglas", "graph_nodes": 0,
-               "memory_count": 0, "getangiru_status": "sin_contexto"}
+               "memory_count": 0, "getangiru_status": "sin_contexto", "signals": {}, "role_types": []}
     if project_id and PROJECT_RE.fullmatch(project_id):
         try:
             from ..models.project import ProjectManager
@@ -101,10 +103,44 @@ def getangiru_context(project_id: str | None, target: str, *, consent: bool = Fa
             if p and p.graph_id and p.graph_id.startswith("gtg_"):
                 graph = default_store(Config.UPLOAD_FOLDER).read(p.graph_id, tenant="tenondera", project_id=project_id)
                 context["graph_nodes"] = min(int(graph.get("node_count", 0)), 250)
+                role_types = {"SecurityTeam", "InfrastructureTeam", "FraudTeam", "AuditTeam", "Vendor", "Customer", "Bank", "Regulator"}
+                context["role_types"] = sorted({label for node in graph.get("nodes", [])[:250]
+                    for label in node.get("labels", []) if isinstance(label, str) and label in role_types})
                 context["getangiru_status"] = "grafo_local"
                 context["engine"] = "getangiru_grafo_local_stride"
         except (OSError, KeyError, ValueError, TypeError, AttributeError):
             pass
+    # Signed inbound Getangiru project memories are already mirrored locally.
+    # Derive category counters only, never include their raw text in model
+    # prompts, external calls or downloadable reports.
+    if consent and project_id and os.getenv("GETANGIRU_MIRROR_ENABLED", "false").lower() == "true":
+        try:
+            from ..api.getangiru_bridge import _db as memory_db
+            signals = {"auth": 0, "api": 0, "perimeter": 0, "data": 0, "resilience": 0}
+            categories = {
+                "auth": ("mfa", "identidad", "acceso", "contraseña", "sesión", "token"),
+                "api": ("api", "servicio", "webhook", "integración", "oauth"),
+                "perimeter": ("waf", "firewall", "puerto", "vpn", "perímetro"),
+                "data": ("datos", "cifrado", "privacidad", "base de datos"),
+                "resilience": ("backup", "continuidad", "rto", "rpo", "recuperación"),
+            }
+            with memory_db() as conn:
+                rows = conn.execute(
+                    "SELECT content FROM received WHERE project_id=? ORDER BY inserted_at DESC LIMIT 40",
+                    (project_id,),
+                ).fetchall()
+            for row in rows:
+                content = str(row["content"])[:2000].casefold()
+                for vector, terms in categories.items():
+                    if any(term in content for term in terms):
+                        signals[vector] += 1
+            if rows:
+                context["memory_count"] += len(rows)
+                context["signals"] = signals
+                context["getangiru_status"] = "memoria_local_getangiru"
+                context["engine"] = "getangiru_memoria_y_stride"
+        except (OSError, RuntimeError, ValueError, TypeError):
+            context["memory_read"] = "no_disponible"
     if consent and os.getenv("GETANGIRU_READ_ENABLED", "false").lower() == "true":
         try:
             from .getangiru_read import GetangiruReadClient
