@@ -53,9 +53,10 @@ def valid_domain(raw: str) -> str:
         raise AssessmentInvalid("El dominio de prueba no es válido como objetivo externo.")
     try:
         ipaddress.ip_address(value)
-        raise AssessmentInvalid("Indicá un dominio, no una dirección IP.")
     except ValueError:
         pass
+    else:
+        raise AssessmentInvalid("Indicá un dominio, no una dirección IP.")
     return value
 
 
