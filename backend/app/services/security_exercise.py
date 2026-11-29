@@ -26,7 +26,6 @@ RUN_RE = re.compile(r"^sex_[a-f0-9]{24}$")
 PROJECT_RE = re.compile(r"^proj_[a-f0-9]{12}$")
 HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
 BRIDGE_URL = "https://artex-global-py.fly.dev"
-MAX_CASES = 40
 VECTORS = (
     ("auth", "Identidad y sesiones", "Suplantación", "Revisar autenticación, sesiones, privilegios y MFA", "identidad"),
     ("api", "APIs e integraciones", "Manipulación", "Revisar validación de entradas y autorizaciones en servicios", "integración"),

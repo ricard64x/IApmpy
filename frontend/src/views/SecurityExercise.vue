@@ -38,15 +38,14 @@
           <div v-if="isAdmin" class="input-row">
             <div><label for="task-id">ID de tarea en Ñandutest <em>(opcional)</em></label>
               <input id="task-id" v-model="taskID" type="number" min="1" inputmode="numeric" placeholder="Ej.: 1254" :disabled="working" /></div>
-            <div><label for="ticket">Ticket de aprobación</label>
-              <input id="ticket" v-model.trim="ticket" placeholder="CHG-2026-00123" maxlength="128" :disabled="working" /></div>
+            <div><label for="scope-note">Autorización</label>
+              <p id="scope-note" class="permission-help">Administrador: mandato único. No se necesita otro ticket para generar el expediente.</p></div>
           </div>
           <p v-if="isResearcher && selectedGrantId" class="permission-help">Tarea Ñandutest #{{ taskID }} · Se mantiene el alcance del administrador.</p>
           <label for="project-id">Proyecto Tenonderã <em>(opcional)</em></label>
           <input id="project-id" v-model.trim="projectID" placeholder="proj_…" :readonly="isResearcher" :disabled="working" />
-          <label v-if="isAdmin" class="check"><input type="checkbox" v-model="confirmedScope" :disabled="working"/><span>Confirmo el alcance autorizado de esta revisión. El chat no modifica permisos en Ñandutest.</span></label>
           <label class="check"><input type="checkbox" v-model="consentContext" :disabled="working"/><span>Autorizo consultar el contexto limitado del grafo o memoria de Getangiru para este objetivo.</span></label>
-          <button type="button" class="primary" :disabled="working || (isAdmin ? !confirmedScope : !selectedGrantId) || !target.trim() || objective.trim().length < 10" @click="createCase">
+          <button type="button" class="primary" :disabled="working || (isResearcher && !selectedGrantId) || !target.trim() || objective.trim().length < 10" @click="createCase">
             {{ working ? 'Procesando…' : 'Generar modelo de amenazas' }}
           </button>
           <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -140,8 +139,6 @@ const target = ref('')
 const objective = ref('Solicito un pentest autorizado de este objetivo. Primero modelar amenazas y priorizar los vectores de autenticación, APIs, exposición, datos y continuidad. Mostrar únicamente resultados verificables.')
 const projectID = ref(typeof route.query.proyecto === 'string' ? route.query.proyecto : '')
 const taskID = ref('')
-const ticket = ref('')
-const confirmedScope = ref(false)
 const consentContext = ref(false)
 const selected = ref(null)
 const capabilities = ref(null)
@@ -193,7 +190,7 @@ async function createCase() {
       target: target.value.trim().toLowerCase(), objective: objective.value.trim(),
       project_id: projectID.value.trim() || null,
       task_id: taskID.value ? Number(taskID.value) : null,
-      approval_ticket: ticket.value.trim(), confirmed_scope: confirmedScope.value,
+      approval_ticket: '',
       getangiru_consent: consentContext.value,
     })
     selected.value = response.data

@@ -177,8 +177,6 @@ def create_case():
         return _err("Se necesita un objeto JSON.", 422)
     if set(body) - {"target", "objective", "project_id", "task_id", "approval_ticket", "confirmed_scope", "getangiru_consent"}:
         return _err("La solicitud incluye campos no reconocidos.", 422)
-    if _admin() and body.get("confirmed_scope") is not True:
-        return _err("Confirmá que el objetivo está autorizado en tu inventario.", 422)
     try:
         target = valid_domain(body.get("target"))
         objective = body.get("objective")
@@ -207,8 +205,10 @@ def create_case():
             # A signed administrator mandate is the *only* approval reference
             # needed from a researcher. No ticket or per-step checkbox.
             ticket = grant["id"]
-        elif task_id is not None and not TICKET_RE.fullmatch(ticket.strip()):
-            raise AssessmentInvalid("Referencia de aprobación: 8 a 128 caracteres.")
+        elif not ticket.strip():
+            ticket = "ADMIN:" + current_user()["id"][:48]
+        if ticket.strip() and not TICKET_RE.fullmatch(ticket.strip()):
+            raise AssessmentInvalid("Referencia opcional de aprobación inválida.")
         context = getangiru_context(project_id, target, consent=body.get("getangiru_consent") is True)
         model = threat_model(target, objective, context=context)
         case = _store().create(
