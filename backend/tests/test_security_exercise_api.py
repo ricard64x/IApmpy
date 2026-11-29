@@ -1,97 +1,164 @@
-"""Flask exercise orchestration tests. All Ñandutest calls are simulated."""
+"""Authorization and exercise API tests; never contact a real security target."""
+from contextlib import ExitStack
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from flask import Flask
 from app.api import security_exercise as api
+from app.services.research_approvals import ResearchApprovalStore
 from app.services.security_exercise import SecurityExerciseStore
 
 
 class SecurityExerciseApiTests(unittest.TestCase):
     def setUp(self):
-        self.temp=tempfile.TemporaryDirectory()
-        self.store=SecurityExerciseStore(self.temp.name)
-        app=Flask(__name__)
-        app.config["TESTING"]=True
-        app.register_blueprint(api.security_exercise_bp,url_prefix="/api/security-exercises")
-        self.client=app.test_client()
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = SecurityExerciseStore(self.temp.name)
+        self.mandates = ResearchApprovalStore(self.temp.name)
+        app = Flask(__name__)
+        app.config["TESTING"] = True
+        app.register_blueprint(api.security_exercise_bp, url_prefix="/api/security-exercises")
+        self.client = app.test_client()
+        self.admin = {"id": "admin-ci", "role": "administrator", "active": 1}
+        self.researcher = {"id": "researcher-ci", "role": "researcher", "active": 1}
+        self.other = {"id": "another-researcher", "role": "researcher", "active": 1}
 
     def tearDown(self):
         self.temp.cleanup()
 
-    def _auth(self):
+    def _auth(self, user):
         return (
-            patch.object(api,"is_admin",return_value=True),
-            patch.object(api,"current_user",return_value={"id":"admin-ci"}),
-            patch.object(api,"_store",return_value=self.store),
-            patch.object(api,"getangiru_context",return_value={"engine":"stride_reglas","getangiru_status":"sin_contexto"}),
+            patch.object(api, "is_admin", return_value=user["role"] == "administrator"),
+            patch.object(api, "current_user", return_value=user),
+            patch.object(api, "_store", return_value=self.store),
+            patch.object(api, "_mandates", return_value=self.mandates),
+            patch.object(api, "get_user", side_effect=lambda uid: self.researcher if uid == self.researcher["id"] else None),
+            patch.object(api, "getangiru_context", return_value={"engine": "stride_reglas", "getangiru_status": "sin_contexto"}),
         )
 
-    def _create(self,task_id=1234):
-        return self.client.post("/api/security-exercises/cases",json={
-            "target":"example.com","objective":"Auditar vectores de seguridad autorizados",
-            "task_id":task_id,"approval_ticket":"CHG-2026-ABC",
-            "confirmed_scope":True
+    def _stack(self, user):
+        stack = ExitStack()
+        for ctx in self._auth(user):
+            stack.enter_context(ctx)
+        return stack
+
+    def _create(self, target="example.com", task_id=1234):
+        return self.client.post("/api/security-exercises/cases", json={
+            "target": target, "objective": "Auditar vectores defensivos de seguridad",
+            "task_id": task_id,
         })
 
-    def test_admin_only(self):
-        with patch.object(api,"is_admin",return_value=False):
-            self.assertEqual(self.client.get("/api/security-exercises/capabilities").status_code,403)
-            self.assertEqual(self._create().status_code,403)
+    def _grant(self, *, allow_passive=True, researcher_id="researcher-ci", target="example.com", task=1234):
+        return self.client.post("/api/security-exercises/approvals", json={
+            "researcher_id": researcher_id, "target": target,
+            "task_id": task, "expires_days": 30,
+            "allow_passive": allow_passive,
+        })
 
-    def test_prompt_never_runs_a_network_check(self):
-        from contextlib import ExitStack
-        with ExitStack() as stack:
-            for ctx in self._auth(): stack.enter_context(ctx)
-            with patch.object(api,"NandutestBridge") as ndt:
-                res=self._create()
-                self.assertEqual(res.status_code,201,res.get_json())
-                self.assertEqual(res.get_json()["data"]["state"],"modelado")
-                ndt.assert_not_called()
-
-    def test_explicit_scope_and_task_authorization(self):
-        from contextlib import ExitStack
-        with ExitStack() as stack:
-            for ctx in self._auth(): stack.enter_context(ctx)
-            missing=self.client.post("/api/security-exercises/cases",json={
-                "target":"example.com","objective":"Modelar las amenazas de mi aplicación"
+    def test_roles_and_only_admin_can_approve(self):
+        with self._stack(self.other):
+            self.assertEqual(self.client.post("/api/security-exercises/approvals", json={}).status_code, 403)
+            self.assertEqual(self._create().status_code, 403)
+            self.assertEqual(self.client.get("/api/security-exercises/capabilities").status_code, 200)
+        with self._stack(self.admin):
+            bad = self._grant(researcher_id="not-a-researcher")
+            self.assertEqual(bad.status_code, 422)
+            good = self._grant()
+            self.assertEqual(good.status_code, 201, good.get_json())
+            result = good.get_json()["data"]
+            self.assertEqual(result["target"], "example.com")
+            self.assertTrue(result["active"])
+            self.assertEqual(result["administrator_id"], "admin-ci")
+        with self._stack(self.researcher):
+            denied = self.client.post("/api/security-exercises/approvals", json={
+                "researcher_id": "researcher-ci", "target": "example.com",
+                "task_id": 1234,
             })
-            self.assertEqual(missing.status_code,422)
-            created=self._create().get_json()["data"]
-            case_id=created["id"]
-            with patch.object(api,"NandutestBridge") as bridge:
-                bridge.return_value.request.return_value={
-                    "task_id":1234,"approved":False,"approved_domain":"example.com","mode":"passive_https"
+            self.assertEqual(denied.status_code, 403)
+
+    def test_one_grant_allows_model_without_ticket_or_extra_confirmation(self):
+        with self._stack(self.admin):
+            approved = self._grant()
+            self.assertEqual(approved.status_code, 201)
+            admin_case = self._create()
+            self.assertEqual(admin_case.status_code, 201, admin_case.get_json())
+        with self._stack(self.researcher):
+            with patch.object(api, "NandutestBridge") as bridge:
+                case = self._create()
+                self.assertEqual(case.status_code, 201, case.get_json())
+                self.assertEqual(case.get_json()["data"]["state"], "modelado")
+                bridge.assert_not_called()
+            for wrong_target, wrong_task in (("another.example.com", 1234), ("example.com", 9999)):
+                denied = self._create(wrong_target, wrong_task)
+                self.assertEqual(denied.status_code, 403)
+            details = self.client.get("/api/security-exercises/cases")
+            self.assertEqual(details.status_code, 200)
+            self.assertEqual(len(details.get_json()["data"]), 1)
+
+    def test_no_active_check_without_nandutest_prior_approval(self):
+        with self._stack(self.admin):
+            self._grant()
+        with self._stack(self.researcher):
+            case_id = self._create().get_json()["data"]["id"]
+            with patch.object(api, "NandutestBridge") as bridge:
+                bridge.return_value.request.return_value = {
+                    "task_id": 1234, "approved_domain": "example.com",
+                    "mode": "passive_https", "approved": False,
                 }
-                denied=self.client.post(f"/api/security-exercises/cases/{case_id}/check",json={"confirm_passive_check":True})
-                self.assertEqual(denied.status_code,409)
-                bridge.return_value.request.assert_called_once_with(1234,"GET")
-            with patch.object(api,"NandutestBridge") as bridge:
-                bridge.return_value.request.side_effect=[
-                    {"task_id":1234,"approved":True,"approved_domain":"example.com","mode":"passive_https"},
-                    {"task_id":1234,"outcome":"ok","mode":"passive_https"},
-                    {"task_id":1234,"approved":True,"approved_domain":"example.com","mode":"passive_https","checks":[]}
+                denial = self.client.post(f"/api/security-exercises/cases/{case_id}/check", json={})
+                self.assertEqual(denial.status_code, 409)
+                bridge.return_value.request.assert_called_once_with(1234, "GET")
+
+    def test_approved_researcher_runs_passive_check_without_extra_prompts(self):
+        with self._stack(self.admin):
+            grant = self._grant().get_json()["data"]
+        with self._stack(self.researcher):
+            case_id = self._create().get_json()["data"]["id"]
+            with patch.object(api, "NandutestBridge") as bridge:
+                bridge.return_value.request.side_effect = [
+                    {"task_id": 1234, "approved": True, "approved_domain": "example.com", "mode": "passive_https"},
+                    {"task_id": 1234, "outcome": "ok", "mode": "passive_https"},
+                    {"task_id": 1234, "approved": True, "approved_domain": "example.com", "mode": "passive_https", "checks": []},
                 ]
-                accepted=self.client.post(f"/api/security-exercises/cases/{case_id}/check",json={"confirm_passive_check":True})
-                self.assertEqual(accepted.status_code,200,accepted.get_json())
-                self.assertEqual(accepted.get_json()["data"]["state"],"comprobacion_pasiva")
-                self.assertEqual(bridge.return_value.request.call_count,3)
-            report=self.client.get(f"/api/security-exercises/cases/{case_id}/report")
-            self.assertEqual(report.status_code,200)
-            self.assertIn(b"Tenonder",report.data)
-            self.assertIn(b"no ejecutados",report.data)
+                answer = self.client.post(f"/api/security-exercises/cases/{case_id}/check", json={})
+                self.assertEqual(answer.status_code, 200, answer.get_json())
+                self.assertEqual(bridge.return_value.request.call_count, 3)
+                self.assertEqual(answer.get_json()["data"]["state"], "comprobacion_pasiva")
+            report = self.client.get(f"/api/security-exercises/cases/{case_id}/report")
+            self.assertEqual(report.status_code, 200)
+            self.assertIn(b"no ejecutados", report.data)
+        with self._stack(self.admin):
+            revoked = self.client.post("/api/security-exercises/approvals/" + grant["id"] + "/revoke", json={})
+            self.assertEqual(revoked.status_code, 200)
+        with self._stack(self.researcher):
+            with patch.object(api, "NandutestBridge") as bridge:
+                blocked = self.client.post(f"/api/security-exercises/cases/{case_id}/check", json={})
+                self.assertEqual(blocked.status_code, 403)
+                bridge.assert_not_called()
+                self.assertEqual(self._create().status_code, 403)
+            self.assertEqual(self.client.get(f"/api/security-exercises/cases/{case_id}/report").status_code, 200)
 
-    def test_no_auto_check_without_confirmation(self):
-        from contextlib import ExitStack
-        with ExitStack() as stack:
-            for ctx in self._auth():stack.enter_context(ctx)
-            case=self._create().get_json()["data"]
-            with patch.object(api,"NandutestBridge") as ndt:
-                r=self.client.post("/api/security-exercises/cases/"+case["id"]+"/check",json={})
-                self.assertEqual(r.status_code,422)
-                ndt.assert_not_called()
+    def test_readonly_grant_blocks_passive_checks(self):
+        with self._stack(self.admin):
+            self._grant(allow_passive=False)
+        with self._stack(self.researcher):
+            case = self._create().get_json()["data"]
+            with patch.object(api, "NandutestBridge") as bridge:
+                denied = self.client.post(f"/api/security-exercises/cases/{case['id']}/check", json={})
+                self.assertEqual(denied.status_code, 403)
+                bridge.assert_not_called()
+
+    def test_cross_user_isolation(self):
+        with self._stack(self.admin):
+            self._grant()
+        with self._stack(self.researcher):
+            id_one = self._create().get_json()["data"]["id"]
+        with self._stack(self.other):
+            self.assertEqual(self.client.get(f"/api/security-exercises/cases/{id_one}").status_code, 404)
+            self.assertEqual(self.client.get(f"/api/security-exercises/cases/{id_one}/report").status_code, 404)
+        with self._stack(self.admin):
+            self.assertEqual(self.client.get(f"/api/security-exercises/cases/{id_one}").status_code, 200)
 
 
-if __name__=="__main__":
+if __name__ == "__main__":
     unittest.main()
