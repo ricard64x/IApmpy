@@ -15,31 +15,44 @@
           </div>
         </div>
       </section>
+      <ResearchApprovals v-if="isAdmin" @changed="refreshCapabilities" />
       <div class="layout">
         <section class="editor">
           <h3>Solicitud desde la simulación</h3>
+          <template v-if="isResearcher">
+            <label for="researcher-mandate">Autorización vigente del administrador</label>
+            <select id="researcher-mandate" v-model="selectedGrantId" class="mandate-select" @change="applySelectedGrant">
+              <option value="">Seleccioná un objetivo autorizado</option>
+              <option v-for="grant in activeGrants" :key="grant.id" :value="grant.id">
+                {{ grant.target }} · Ñandutest #{{ grant.task_id }} · {{ grant.allow_passive ? 'comprobación pasiva permitida' : 'solo modelado' }}
+              </option>
+            </select>
+            <p class="permission-help" v-if="!activeGrants.length">El administrador todavía no te asignó un objetivo. Solicitá su aprobación en el panel de usuarios.</p>
+            <p v-else class="permission-help">Tu autorización cubre el alcance asignado. No necesitás otro ticket ni confirmaciones adicionales para estas fases.</p>
+          </template>
           <label for="scope-target">Dominio exacto del objetivo</label>
-          <input id="scope-target" v-model.trim="target" placeholder="empresa-autorizada.com" autocomplete="off" :disabled="working" />
+          <input id="scope-target" v-model.trim="target" placeholder="empresa-autorizada.com" autocomplete="off" :readonly="isResearcher" :disabled="working" />
           <label for="objective">¿Qué querés evaluar?</label>
           <textarea id="objective" v-model="objective" rows="5" maxlength="1200" :disabled="working" placeholder="Ej.: Modelar las amenazas a la plataforma de pagos y ejecutar una prueba de intrusión autorizada, con controles de autenticación, API, perímetro y resiliencia."></textarea>
           <small>{{ objective.length }} / 1200 caracteres</small>
-          <div class="input-row">
+          <div v-if="isAdmin" class="input-row">
             <div><label for="task-id">ID de tarea en Ñandutest <em>(opcional)</em></label>
               <input id="task-id" v-model="taskID" type="number" min="1" inputmode="numeric" placeholder="Ej.: 1254" :disabled="working" /></div>
             <div><label for="ticket">Ticket de aprobación</label>
               <input id="ticket" v-model.trim="ticket" placeholder="CHG-2026-00123" maxlength="128" :disabled="working" /></div>
           </div>
+          <p v-if="isResearcher && selectedGrantId" class="permission-help">Tarea Ñandutest #{{ taskID }} · Se mantiene el alcance del administrador.</p>
           <label for="project-id">Proyecto Tenonderã <em>(opcional)</em></label>
-          <input id="project-id" v-model.trim="projectID" placeholder="proj_…" :disabled="working" />
-          <label class="check"><input type="checkbox" v-model="confirmedScope" :disabled="working"/><span>Confirmo que soy responsable o estoy autorizado para evaluar este objetivo. El chat no modifica permisos en Ñandutest.</span></label>
+          <input id="project-id" v-model.trim="projectID" placeholder="proj_…" :readonly="isResearcher" :disabled="working" />
+          <label v-if="isAdmin" class="check"><input type="checkbox" v-model="confirmedScope" :disabled="working"/><span>Confirmo el alcance autorizado de esta revisión. El chat no modifica permisos en Ñandutest.</span></label>
           <label class="check"><input type="checkbox" v-model="consentContext" :disabled="working"/><span>Autorizo consultar el contexto limitado del grafo o memoria de Getangiru para este objetivo.</span></label>
-          <button type="button" class="primary" :disabled="working || !confirmedScope || !target.trim() || objective.trim().length < 10" @click="createCase">
+          <button type="button" class="primary" :disabled="working || (isAdmin ? !confirmedScope : !selectedGrantId) || !target.trim() || objective.trim().length < 10" @click="createCase">
             {{ working ? 'Procesando…' : 'Generar modelo de amenazas' }}
           </button>
           <p v-if="error" class="error" role="alert">{{ error }}</p>
           <div class="constraints">
             <strong>Controles obligatorios</strong>
-            <p>Las distintas perspectivas son escenarios de análisis, no conexiones desde múltiples IP. Ñandutest solo puede realizar una comprobación HTTPS pasiva si la tarea y el dominio ya están autorizados, con los límites de frecuencia existentes. No se ejecutan vectores intrusivos o de saturación.</p>
+            <p>Una autorización del administrador habilita al investigador para todas las fases de modelado y revisión de ese objetivo, sin tickets ni confirmaciones reiteradas. Ñandutest mantiene el control técnico del alcance y de la frecuencia de las comprobaciones reales. No se ejecutan vectores intrusivos ni de saturación.</p>
           </div>
           <div class="saved" v-if="history.length">
             <strong>Expedientes anteriores</strong>
@@ -91,8 +104,8 @@
                   <button type="button" class="outline" :disabled="working || !capabilities?.nandutest_bridge_configured" @click="refreshEvidence">
                     Consultar autorización y evidencias
                   </button>
-                  <button type="button" class="primary" :disabled="working || !selected.ndt_status.approved || !capabilities?.nandutest_bridge_configured" @click="runPassiveCheck">
-                    Solicitar comprobación pasiva autorizada
+                  <button type="button" class="primary" :disabled="working || !selected.ndt_status.approved || !capabilities?.nandutest_bridge_configured || !canCheckSelected" @click="runPassiveCheck">
+                    Ejecutar comprobación dentro de la autorización
                   </button>
                 </div>
                 <p v-if="!capabilities?.nandutest_bridge_configured" class="hint">La conexión firmada entre las dos plataformas aún requiere configuración para obtener evidencias.</p>
@@ -108,11 +121,21 @@
 
 <script setup>
 import { onMounted, ref, computed } from 'vue'
+import { activeUser } from '../api/auth'
+import ResearchApprovals from '../components/ResearchApprovals.vue'
 import { useRoute } from 'vue-router'
 import service from '../api'
 import TenonderaShell from '../components/TenonderaShell.vue'
 
 const route = useRoute()
+const isAdmin = computed(() => activeUser.value?.role === 'administrator')
+const isResearcher = computed(() => activeUser.value?.role === 'researcher')
+const selectedGrantId = ref('')
+const activeGrants = computed(() => capabilities.value?.researcher_grants || [])
+const canCheckSelected = computed(() => isAdmin.value || activeGrants.value.some(grant =>
+  grant.target === selected.value?.target && grant.task_id === selected.value?.task_id &&
+  (grant.project_id || null) === (selected.value?.project_id || null) && grant.allow_passive && grant.active
+))
 const target = ref('')
 const objective = ref('Solicito un pentest autorizado de este objetivo. Primero modelar amenazas y priorizar los vectores de autenticación, APIs, exposición, datos y continuidad. Mostrar únicamente resultados verificables.')
 const projectID = ref(typeof route.query.proyecto === 'string' ? route.query.proyecto : '')
@@ -127,6 +150,28 @@ const working = ref(false)
 const history = ref([])
 const bridgeStatus = computed(() => !selected.value?.task_id ? 'Sin vincular' : selected.value.ndt_status.approved ? 'Autorizada' : 'Pendiente')
 
+function applySelectedGrant() {
+  const grant = activeGrants.value.find(item => item.id === selectedGrantId.value)
+  if (!grant) {
+    target.value = ''
+    taskID.value = ''
+    projectID.value = ''
+    return
+  }
+  target.value = grant.target
+  taskID.value = String(grant.task_id)
+  projectID.value = grant.project_id || ''
+}
+
+async function refreshCapabilities() {
+  const response = await service.get('/api/security-exercises/capabilities')
+  capabilities.value = response.data
+  if (isResearcher.value && activeGrants.value.length) {
+    if (!activeGrants.value.some(g => g.id === selectedGrantId.value)) selectedGrantId.value = activeGrants.value[0].id
+    applySelectedGrant()
+  }
+}
+
 async function loadCases() {
   try {
     const response = await service.get('/api/security-exercises/cases')
@@ -135,8 +180,7 @@ async function loadCases() {
 }
 onMounted(async () => {
   try {
-    const response = await service.get('/api/security-exercises/capabilities')
-    capabilities.value = response.data
+    await refreshCapabilities()
     await loadCases()
   } catch (e) { error.value = e.message || 'Módulo de seguridad no disponible.' }
 })
@@ -170,11 +214,11 @@ async function refreshEvidence() {
 }
 async function runPassiveCheck() {
   if (!selected.value?.ndt_status.approved || working.value) return
-  if (!window.confirm('¿Confirmás una comprobación HTTPS HEAD únicamente para ' + selected.value.target + '? Ñandutest debe mantener una autorización vigente y sus límites de frecuencia.')) return
+  // The administrator's existing mandate is sufficient; no repeated prompts.
   working.value = true
   error.value = ''
   try {
-    const response = await service.post('/api/security-exercises/cases/' + encodeURIComponent(selected.value.id) + '/check', { confirm_passive_check: true })
+    const response = await service.post('/api/security-exercises/cases/' + encodeURIComponent(selected.value.id) + '/check', {})
     selected.value = response.data
     await loadCases()
   } catch (e) { error.value = e.message || 'Ñandutest no pudo realizar la comprobación.' }
@@ -197,10 +241,12 @@ function downloadReport() {
 .layout{display:grid;grid-template-columns:minmax(315px,.88fr) minmax(340px,1.2fr);gap:20px;align-items:start}
 .editor,.results{border:1px solid #dfeaf3;background:#fff;border-radius:16px;box-shadow:0 8px 26px #173b570c;min-width:0}
 .editor{padding:24px}.editor h3{font-size:19px;margin:0 0 15px}.editor label:not(.check){display:block;font-size:12px;font-weight:780;margin:17px 0 7px}
-.editor input:not([type=checkbox]),.editor textarea{width:100%;border:1px solid #cedfe9;border-radius:9px;padding:11px 12px;font:inherit;font-size:12px;line-height:1.55;color:#16405b;background:#fbfdff;outline:none;min-width:0}
-.editor input:focus,.editor textarea:focus{border-color:#0596b0}.editor textarea{resize:vertical}
+.editor input:not([type=checkbox]),.editor textarea,.editor select{width:100%;border:1px solid #cedfe9;border-radius:9px;padding:11px 12px;font:inherit;font-size:12px;line-height:1.55;color:#16405b;background:#fbfdff;outline:none;min-width:0}
+.editor input:focus,.editor textarea:focus,.editor select:focus{border-color:#0596b0}.editor textarea{resize:vertical}
 .editor small,.editor em{font-size:10px;color:#7890a3;font-style:normal}
 .input-row{display:grid;grid-template-columns:1fr 1.3fr;gap:10px}
+.permission-help{font-size:11px;line-height:1.55;color:#4a778b;background:#f2f8fb;border-radius:9px;padding:10px;margin:10px 0}
+.mandate-select{width:100%;border:1px solid #cde1ea;border-radius:9px;padding:11px;color:#1b536d;background:#f7fbfd;font-size:12px}
 .check{display:flex;gap:9px;font-size:11px;color:#476a83;line-height:1.55;margin-top:15px;align-items:flex-start}
 .check input{margin-top:2px;min-width:17px;min-height:17px;accent-color:#058fb0}
 .primary,.outline,.export{border-radius:9px;border:0;background:#057aa7;color:white;font-weight:780;padding:12px 13px;font-size:12px;cursor:pointer}

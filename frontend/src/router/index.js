@@ -36,6 +36,7 @@ router.beforeEach(async to => {
   // Any authenticated user may rotate their own password at any time.
   // The backend still requires the current password and a valid CSRF token.
   if (to.meta.admin && current.role !== 'administrator') return { name: 'Dashboard' }
+  if (to.meta.roles && !to.meta.roles.includes(current.role)) return { name: 'Dashboard' }
   return true
 })
 export default router
