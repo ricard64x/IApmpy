@@ -28,10 +28,21 @@ jobs:
         run: |
           test -n "$FLY_API_TOKEN"
           flyctl secrets list --app iapmpy | grep -q 'TENONDERA_BRIDGE_SECRET'
-      - name: Deploy staged secrets without a Docker image rebuild
+      - name: Check the bridge secret deployment status (without showing its digest)
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-        run: flyctl secrets deploy --app iapmpy
+        run: |
+          flyctl secrets list -j --app iapmpy | python3 -c '
+          import json,sys
+          obj=json.load(sys.stdin)
+          rows=obj if isinstance(obj,list) else obj.get("secrets",[])
+          for row in rows:
+              if row.get("Name",row.get("name"))=="TENONDERA_BRIDGE_SECRET":
+                  print("bridge_secret_registered=YES")
+                  print("deployment_state="+str(row.get("DeploymentStatus",row.get("deployment_status",row.get("status","not_reported")))))
+                  print("metadata_fields="+",".join(sorted(str(k) for k in row if "digest" not in str(k).lower())))
+                  break
+          else: raise SystemExit("No bridge secret in Fly app")'
       - name: Check runtime release
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
