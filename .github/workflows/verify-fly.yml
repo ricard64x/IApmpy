@@ -36,6 +36,11 @@ jobs:
           node --test frontend/tests/dashboardJourney.test.mjs
       - name: Check Python syntax
         run: python3 -m compileall -q backend/app backend/wsgi.py backend/scripts/getangiru_bridge.py backend/scripts/run_lightweight_simulation.py
+      - name: Validate vendored Cloudflare audit skill and frontend safety limits
+        run: |
+          python3 -m unittest discover -s tests -p 'test_cloudflare_audit.py' -v
+          node security-audit/validate-findings.test.cjs
+          node security-audit/validate-coverage-ledger.test.cjs
       - name: Validate lightweight GPT simulation without external calls
         run: python3 -m unittest discover -s tests -p 'test_lightweight_simulation.py' -v
 
@@ -73,6 +78,7 @@ jobs:
           curl -fsS -c /tmp/tenondera-test-cookies -H 'Content-Type: application/json' -d '{"username":"admin","password":"dummy-ci-password-rotated"}' http://127.0.0.1:3000/api/auth/login >/dev/null
           curl -fsS -b /tmp/tenondera-test-cookies http://127.0.0.1:3000/api/capacity/status | grep -q 'recommended_max_profiles'
           docker exec iapmpy-smoke /app/backend/.venv/bin/python -m unittest discover -s tests -p 'test_tenondera_auth.py' -v
+          docker exec iapmpy-smoke /app/backend/.venv/bin/python -m unittest discover -s tests -p 'test_cloudflare_security_audit.py' -v
           docker exec iapmpy-smoke /app/backend/.venv/bin/python -m unittest discover -s tests -p 'test_execution_*.py' -v
           docker exec iapmpy-smoke /app/backend/.venv/bin/python -m unittest discover -s tests -p 'test_report_interactions.py' -v
           docker exec iapmpy-smoke /app/backend/.venv/bin/python -m unittest discover -s tests -p 'test_report_localization.py' -v
