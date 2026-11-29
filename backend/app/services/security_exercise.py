@@ -95,9 +95,10 @@ def getangiru_context(project_id: str | None, target: str, *, consent: bool = Fa
         try:
             from ..models.project import ProjectManager
             from .getangiru_graph_engine import default_store
+            from ..config import Config
             p = ProjectManager.get_project(project_id)
             if p and p.graph_id and p.graph_id.startswith("gtg_"):
-                graph = default_store().read(p.graph_id, tenant="tenondera", project_id=project_id)
+                graph = default_store(Config.UPLOAD_FOLDER).read(p.graph_id, tenant="tenondera", project_id=project_id)
                 context["graph_nodes"] = min(int(graph.get("node_count", 0)), 250)
                 context["getangiru_status"] = "grafo_local"
                 context["engine"] = "getangiru_grafo_local_stride"
