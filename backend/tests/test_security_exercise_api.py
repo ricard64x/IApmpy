@@ -148,6 +148,33 @@ class SecurityExerciseApiTests(unittest.TestCase):
                 self.assertEqual(denied.status_code, 403)
                 bridge.assert_not_called()
 
+    def test_shared_project_requires_exact_admin_mandate_not_general_project_access(self):
+        shared_project = "proj_aaaaaaaaaaaa"
+        with self._stack(self.admin):
+            with patch.object(api, "can_access_project", return_value=True):
+                approved = self.client.post("/api/security-exercises/approvals", json={
+                    "researcher_id": "researcher-ci", "target": "example.com",
+                    "task_id": 1234, "project_id": shared_project,
+                    "expires_days": 30, "allow_passive": True,
+                })
+                self.assertEqual(approved.status_code, 201, approved.get_json())
+        with self._stack(self.researcher):
+            # No generic access to the other project: only this exact
+            # project-target-task mandate unlocks the exercise.
+            with patch.object(api, "can_access_project", return_value=False):
+                permitted = self.client.post("/api/security-exercises/cases", json={
+                    "target": "example.com", "task_id": 1234,
+                    "project_id": shared_project,
+                    "objective": "Auditar integración del proyecto autorizado",
+                })
+                self.assertEqual(permitted.status_code, 201, permitted.get_json())
+                denied = self.client.post("/api/security-exercises/cases", json={
+                    "target": "other.example.com", "task_id": 1234,
+                    "project_id": shared_project,
+                    "objective": "Intento fuera del dominio autorizado",
+                })
+                self.assertEqual(denied.status_code, 403)
+
     def test_cross_user_isolation(self):
         with self._stack(self.admin):
             self._grant()
