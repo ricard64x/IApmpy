@@ -16,6 +16,7 @@ import secrets
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -227,12 +228,17 @@ class SecurityExerciseStore:
             )""")
             db.execute("CREATE INDEX IF NOT EXISTS ix_security_owner ON security_cases(owner_id,created_at)")
 
+    @contextmanager
     def connect(self):
         db = sqlite3.connect(self.path, timeout=8)
-        os.chmod(self.path, 0o600)
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA busy_timeout=8000")
-        return db
+        try:
+            os.chmod(self.path, 0o600)
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA busy_timeout=8000")
+            with db:
+                yield db
+        finally:
+            db.close()
 
     @staticmethod
     def _record(row: sqlite3.Row) -> dict:
