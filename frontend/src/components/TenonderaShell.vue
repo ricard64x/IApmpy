@@ -9,7 +9,7 @@
         <RouterLink v-if="isAdmin" to="/administracion" active-class="selected" @click="menuOpened=false"><span>♧</span> Usuarios y perfiles</RouterLink>
         <RouterLink to="/historial" active-class="selected" @click="menuOpened=false"><span>▣</span> Historial y reportes</RouterLink>
         <RouterLink v-if="isAdmin" to="/auditoria" active-class="selected" @click="menuOpened=false"><span>⛨</span> Auditoría de código</RouterLink>
-        <RouterLink v-if="isAdmin" to="/seguridad" active-class="selected" @click="menuOpened=false"><span>◈</span> Simulación de seguridad</RouterLink>
+        <RouterLink v-if="canExercise" to="/seguridad" active-class="selected" @click="menuOpened=false"><span>◈</span> Simulación de seguridad</RouterLink>
       </nav>
       <div class="side-bottom"><div class="lace-mark">✺</div><div class="sidebar-flag"><span></span><span></span><span></span></div><small>Tenonderã · Paraguay 🇵🇾<br/>Simulando el futuro</small></div>
     </aside>
@@ -43,6 +43,7 @@ import {activeUser,logoutUser} from '../api/auth'
 const props=defineProps({title:{type:String,default:'Panel de control'},subtitle:{type:String,default:'Gestioná tus simulaciones y recursos.'},section:{type:String,default:'INICIO'}})
 const open=ref(false),menuOpened=ref(false),router=useRouter()
 const isAdmin=computed(()=>activeUser.value?.role==='administrator')
+const canExercise=computed(()=>['administrator','researcher'].includes(activeUser.value?.role))
 const roleLabel=computed(()=>({administrator:'Administrador',analyst:'Analista',researcher:'Investigador'}[activeUser.value?.role]||'Usuario'))
 const signOut=async()=>{try{await logoutUser()}finally{router.replace('/login')}}
 const changePassword=()=>{open.value=false;router.push('/cambiar-clave')}

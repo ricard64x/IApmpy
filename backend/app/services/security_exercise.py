@@ -26,7 +26,6 @@ RUN_RE = re.compile(r"^sex_[a-f0-9]{24}$")
 PROJECT_RE = re.compile(r"^proj_[a-f0-9]{12}$")
 HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
 BRIDGE_URL = "https://artex-global-py.fly.dev"
-MAX_CASES = 40
 VECTORS = (
     ("auth", "Identidad y sesiones", "Suplantación", "Revisar autenticación, sesiones, privilegios y MFA", "identidad"),
     ("api", "APIs e integraciones", "Manipulación", "Revisar validación de entradas y autorizaciones en servicios", "integración"),
@@ -261,9 +260,8 @@ class SecurityExerciseStore:
             "created_at": now, "updated_at": now,
         }
         with self.connect() as db:
-            count = db.execute("SELECT COUNT(*) FROM security_cases WHERE owner_id=?", (owner_id,)).fetchone()[0]
-            if count >= MAX_CASES:
-                raise AssessmentInvalid("Máximo de ejercicios alcanzado. Archivá antes de crear otro.")
+            # Exercises are not limited to an arbitrary lifetime count. Existing
+            # request-size and database storage quotas still protect the host.
             db.execute(
                 "INSERT INTO security_cases VALUES (:id,:owner_id,:project_id,:target,:objective,:task_id,"
                 ":ticket_digest,:state,:threat_model,:ndt_status,:check_result,:created_at,:updated_at)", record)
@@ -280,8 +278,20 @@ class SecurityExerciseStore:
     def list(self, owner_id: str) -> list[dict]:
         with self.connect() as db:
             rows = db.execute(
-                "SELECT * FROM security_cases WHERE owner_id=? ORDER BY created_at DESC LIMIT 40",
+                "SELECT * FROM security_cases WHERE owner_id=? ORDER BY created_at DESC LIMIT 250",
                 (owner_id,)).fetchall()
+        return [self._record(row) for row in rows]
+
+    def read_any(self, run_id: str) -> dict | None:
+        if not RUN_RE.fullmatch(run_id):
+            return None
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM security_cases WHERE id=?", (run_id,)).fetchone()
+        return self._record(row) if row else None
+
+    def list_all(self) -> list[dict]:
+        with self.connect() as db:
+            rows = db.execute("SELECT * FROM security_cases ORDER BY created_at DESC LIMIT 250").fetchall()
         return [self._record(row) for row in rows]
 
     def update(self, run_id: str, owner_id: str, *, state: str,

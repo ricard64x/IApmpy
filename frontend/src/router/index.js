@@ -17,7 +17,7 @@ const routes = [
   { path: '/administracion', name: 'Administration', component: Dashboard, meta: { admin: true } },
   { path: '/workspace', name: 'Home', component: Home },
   { path: '/auditoria', name: 'SecurityAudit', component: () => import('../views/SecurityAudit.vue'), meta: { admin: true } },
-  { path: '/seguridad', name: 'SecurityExercise', component: () => import('../views/SecurityExercise.vue'), meta: { admin: true } },
+  { path: '/seguridad', name: 'SecurityExercise', component: () => import('../views/SecurityExercise.vue'), meta: { roles: ['administrator', 'researcher'] } },
   { path: '/historial', name: 'History', component: SimulationHistory },
   { path: '/process/:projectId', name: 'Process', component: MainView, props: true },
   { path: '/simulation/:simulationId', name: 'Simulation', component: SimulationView, props: true },
@@ -36,6 +36,7 @@ router.beforeEach(async to => {
   // Any authenticated user may rotate their own password at any time.
   // The backend still requires the current password and a valid CSRF token.
   if (to.meta.admin && current.role !== 'administrator') return { name: 'Dashboard' }
+  if (to.meta.roles && !to.meta.roles.includes(current.role)) return { name: 'Dashboard' }
   return true
 })
 export default router
