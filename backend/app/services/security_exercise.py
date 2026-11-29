@@ -182,7 +182,7 @@ class NandutestBridge:
             raise AssessmentInvalid("Referencia de tarea Ñandutest inválida.")
         if method not in ("GET", "POST"):
             raise AssessmentInvalid("Método no permitido.")
-        path = f"/__tenondera/v1/pilot/{task_id}"
+        path = f"/api/integrations/tenondera/v1/pilot/{task_id}"
         if method == "POST":
             path += "/check"
         raw = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode() if body is not None else b""
