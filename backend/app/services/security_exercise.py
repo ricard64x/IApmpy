@@ -26,7 +26,6 @@ RUN_RE = re.compile(r"^sex_[a-f0-9]{24}$")
 PROJECT_RE = re.compile(r"^proj_[a-f0-9]{12}$")
 HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
 BRIDGE_URL = "https://artex-global-py.fly.dev"
-MAX_CASES = 40
 VECTORS = (
     ("auth", "Identidad y sesiones", "Suplantación", "Revisar autenticación, sesiones, privilegios y MFA", "identidad"),
     ("api", "APIs e integraciones", "Manipulación", "Revisar validación de entradas y autorizaciones en servicios", "integración"),
@@ -227,6 +226,9 @@ class SecurityExerciseStore:
                updated_at INTEGER NOT NULL
             )""")
             db.execute("CREATE INDEX IF NOT EXISTS ix_security_owner ON security_cases(owner_id,created_at)")
+            if not any(col["name"] == "approval_id" for col in db.execute("PRAGMA table_info(security_cases)")):
+                db.execute("ALTER TABLE security_cases ADD COLUMN approval_id TEXT")
+            db.execute("CREATE INDEX IF NOT EXISTS ix_security_case_approval ON security_cases(approval_id)")
 
     @contextmanager
     def connect(self):
@@ -249,39 +251,50 @@ class SecurityExerciseStore:
 
     def create(self, *, owner_id: str, project_id: str | None, target: str,
                objective: str, task_id: int | None, ticket: str,
-               threat: dict) -> dict:
+               threat: dict, approval_id: str | None = None) -> dict:
         now = int(time.time())
         record = {
             "id": "sex_" + secrets.token_hex(12),
             "owner_id": owner_id, "project_id": project_id, "target": target,
             "objective": objective, "task_id": task_id,
             "ticket_digest": hashlib.sha256(ticket.encode()).hexdigest()[:12],
+            "approval_id": approval_id,
             "state": "modelado", "threat_model": json.dumps(threat, ensure_ascii=False),
             "ndt_status": "{}", "check_result": "{}",
             "created_at": now, "updated_at": now,
         }
         with self.connect() as db:
-            count = db.execute("SELECT COUNT(*) FROM security_cases WHERE owner_id=?", (owner_id,)).fetchone()[0]
-            if count >= MAX_CASES:
-                raise AssessmentInvalid("Máximo de ejercicios alcanzado. Archivá antes de crear otro.")
             db.execute(
-                "INSERT INTO security_cases VALUES (:id,:owner_id,:project_id,:target,:objective,:task_id,"
-                ":ticket_digest,:state,:threat_model,:ndt_status,:check_result,:created_at,:updated_at)", record)
+                """INSERT INTO security_cases(
+                    id,owner_id,project_id,target,objective,task_id,ticket_digest,state,
+                    threat_model,ndt_status,check_result,created_at,updated_at,approval_id)
+                VALUES (:id,:owner_id,:project_id,:target,:objective,:task_id,:ticket_digest,:state,
+                    :threat_model,:ndt_status,:check_result,:created_at,:updated_at,:approval_id)""", record)
         return self.read(record["id"], owner_id)
 
-    def read(self, run_id: str, owner_id: str) -> dict | None:
+    def read(self, run_id: str, owner_id: str | None) -> dict | None:
         if not RUN_RE.fullmatch(run_id):
             return None
         with self.connect() as db:
-            row = db.execute("SELECT * FROM security_cases WHERE id=? AND owner_id=?",
-                             (run_id, owner_id)).fetchone()
+            query = "SELECT * FROM security_cases WHERE id=?"
+            params = (run_id,)
+            if owner_id is not None:
+                query += " AND owner_id=?"
+                params += (owner_id,)
+            row = db.execute(query, params).fetchone()
         return self._record(row) if row else None
 
-    def list(self, owner_id: str) -> list[dict]:
+    def list(self, owner_id: str | None, *, offset: int = 0) -> list[dict]:
+        # Pagination bounds each response, not the number of exercises.
+        if not 0 <= offset <= 1_000_000:
+            raise AssessmentInvalid("Página del historial inválida.")
         with self.connect() as db:
-            rows = db.execute(
-                "SELECT * FROM security_cases WHERE owner_id=? ORDER BY created_at DESC LIMIT 40",
-                (owner_id,)).fetchall()
+            query, params = "SELECT * FROM security_cases", ()
+            if owner_id is not None:
+                query += " WHERE owner_id=?"
+                params = (owner_id,)
+            query += " ORDER BY created_at DESC,id DESC LIMIT 100 OFFSET ?"
+            rows = db.execute(query, params + (offset,)).fetchall()
         return [self._record(row) for row in rows]
 
     def update(self, run_id: str, owner_id: str, *, state: str,
