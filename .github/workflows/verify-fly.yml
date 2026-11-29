@@ -41,6 +41,8 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_cloudflare_audit.py' -v
           node security-audit/validate-findings.test.cjs
           node security-audit/validate-coverage-ledger.test.cjs
+      - name: Test threat-model and Ñandutest bridge adapter without external traffic
+        run: python3 -m unittest discover -s tests -p 'test_security_exercise.py' -v
       - name: Validate lightweight GPT simulation without external calls
         run: python3 -m unittest discover -s tests -p 'test_lightweight_simulation.py' -v
 
@@ -79,6 +81,7 @@ jobs:
           curl -fsS -b /tmp/tenondera-test-cookies http://127.0.0.1:3000/api/capacity/status | grep -q 'recommended_max_profiles'
           docker exec iapmpy-smoke /app/backend/.venv/bin/python -m unittest discover -s tests -p 'test_tenondera_auth.py' -v
           docker exec iapmpy-smoke /app/backend/.venv/bin/python -m unittest discover -s tests -p 'test_cloudflare_security_audit.py' -v
+          docker exec iapmpy-smoke /app/backend/.venv/bin/python -m unittest discover -s tests -p 'test_security_exercise_api.py' -v
           docker exec iapmpy-smoke /app/backend/.venv/bin/python -m unittest discover -s tests -p 'test_execution_*.py' -v
           docker exec iapmpy-smoke /app/backend/.venv/bin/python -m unittest discover -s tests -p 'test_report_interactions.py' -v
           docker exec iapmpy-smoke /app/backend/.venv/bin/python -m unittest discover -s tests -p 'test_report_localization.py' -v

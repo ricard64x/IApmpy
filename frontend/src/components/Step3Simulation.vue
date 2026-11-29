@@ -91,6 +91,7 @@
       </div>
 
       <div class="action-controls">
+        <button v-if="activeUser?.role === 'administrator'" type="button" class="action-btn primary" @click="router.push({path:'/seguridad',query:{proyecto:projectData?.project_id || ''}})">◈ Solicitar prueba de intrusión</button>
         <button
           v-if="runStatus.runner_status !== 'failed'"
           class="action-btn primary"
@@ -347,6 +348,7 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
+import { activeUser } from '../api/auth'
 import { useI18n } from 'vue-i18n'
 import {
   startSimulation,

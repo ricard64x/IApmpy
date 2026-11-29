@@ -1,0 +1,221 @@
+<template>
+  <TenonderaShell
+    title="Simulación y pruebas de seguridad"
+    subtitle="Modelá amenazas con Getangiru, vinculá una tarea autorizada de Ñandutest y consolidá las evidencias."
+    section="SIMULACIÓN / CIBERSEGURIDAD"
+  >
+    <div class="security-exercise">
+      <section class="hero">
+        <div>
+          <span class="kicker">TENONDERÃ · GETANGIRU · ÑANDUTEST</span>
+          <h2>Del modelo de amenazas a un informe verificable</h2>
+          <p>Empezá con una solicitud en lenguaje natural. La plataforma prepara escenarios simultáneos de análisis; las comprobaciones reales dependen de una autorización vigente y de una tarea previamente configurada en Ñandutest.</p>
+          <div class="pills">
+            <span>1. Modelo STRIDE</span><span>2. Autorización y alcance</span><span>3. Evidencias Ñandutest</span><span>4. Informe</span>
+          </div>
+        </div>
+      </section>
+      <div class="layout">
+        <section class="editor">
+          <h3>Solicitud desde la simulación</h3>
+          <label for="scope-target">Dominio exacto del objetivo</label>
+          <input id="scope-target" v-model.trim="target" placeholder="empresa-autorizada.com" autocomplete="off" :disabled="working" />
+          <label for="objective">¿Qué querés evaluar?</label>
+          <textarea id="objective" v-model="objective" rows="5" maxlength="1200" :disabled="working" placeholder="Ej.: Modelar las amenazas a la plataforma de pagos y ejecutar una prueba de intrusión autorizada, con controles de autenticación, API, perímetro y resiliencia."></textarea>
+          <small>{{ objective.length }} / 1200 caracteres</small>
+          <div class="input-row">
+            <div><label for="task-id">ID de tarea en Ñandutest <em>(opcional)</em></label>
+              <input id="task-id" v-model="taskID" type="number" min="1" inputmode="numeric" placeholder="Ej.: 1254" :disabled="working" /></div>
+            <div><label for="ticket">Ticket de aprobación</label>
+              <input id="ticket" v-model.trim="ticket" placeholder="CHG-2026-00123" maxlength="128" :disabled="working" /></div>
+          </div>
+          <label for="project-id">Proyecto Tenonderã <em>(opcional)</em></label>
+          <input id="project-id" v-model.trim="projectID" placeholder="proj_…" :disabled="working" />
+          <label class="check"><input type="checkbox" v-model="confirmedScope" :disabled="working"/><span>Confirmo que soy responsable o estoy autorizado para evaluar este objetivo. El chat no modifica permisos en Ñandutest.</span></label>
+          <label class="check"><input type="checkbox" v-model="consentContext" :disabled="working"/><span>Autorizo consultar el contexto limitado del grafo o memoria de Getangiru para este objetivo.</span></label>
+          <button type="button" class="primary" :disabled="working || !confirmedScope || !target.trim() || objective.trim().length < 10" @click="createCase">
+            {{ working ? 'Procesando…' : 'Generar modelo de amenazas' }}
+          </button>
+          <p v-if="error" class="error" role="alert">{{ error }}</p>
+          <div class="constraints">
+            <strong>Controles obligatorios</strong>
+            <p>Las distintas perspectivas son escenarios de análisis, no conexiones desde múltiples IP. Ñandutest solo puede realizar una comprobación HTTPS pasiva si la tarea y el dominio ya están autorizados, con los límites de frecuencia existentes. No se ejecutan vectores intrusivos o de saturación.</p>
+          </div>
+          <div class="saved" v-if="history.length">
+            <strong>Expedientes anteriores</strong>
+            <button v-for="c in history.slice(0, 6)" :key="c.id" type="button" @click="selected=c;error=''" class="saved-item">
+              <span>{{ c.target }}</span><small>{{ c.state }} · {{ c.id }}</small>
+            </button>
+          </div>
+        </section>
+        <section class="results">
+          <div class="results-top">
+            <div>
+              <span class="kicker">EXPEDIENTE Y EVIDENCIAS</span>
+              <h3>{{ selected ? selected.target : 'Sin expediente iniciado' }}</h3>
+              <p>{{ selected ? 'Modelo generado y registrado. Las comprobaciones reales se consultan desde Ñandutest.' : 'Generá un modelo de amenazas para visualizar los vectores y las verificaciones.' }}</p>
+            </div>
+            <button v-if="selected" type="button" class="export" @click="downloadReport">Exportar reporte</button>
+          </div>
+          <div v-if="!selected" class="empty">
+            <div class="empty-icon">⛨</div>
+            <strong>Modelado de amenazas previo al pentest</strong>
+            <p>Se mostrarán cinco familias de riesgos y cuatro perspectivas de análisis. Solo los resultados observados en Ñandutest se identificarán como comprobaciones reales.</p>
+          </div>
+          <template v-else>
+            <div class="stat-grid">
+              <article><span>Motor del modelo</span><strong>{{ selected.threat_model.context.engine.replaceAll('_',' ') }}</strong></article>
+              <article><span>Vectores propuestos</span><strong>{{ selected.threat_model.vectors.length }}</strong></article>
+              <article><span>Pruebas activas completadas</span><strong>0</strong></article>
+              <article><span>Estado de vinculación</span><strong>{{ bridgeStatus }}</strong></article>
+            </div>
+            <div class="section-title">
+              <h4>Matriz de amenazas · hipótesis</h4><span>2 análisis paralelos como máximo</span>
+            </div>
+            <div class="vector-list">
+              <article v-for="v in selected.threat_model.vectors" :key="v.id" class="vector">
+                <div class="vector-head"><strong>{{ v.label }}</strong><span>Por verificar</span></div>
+                <p>{{ v.hypothesis }}</p>
+                <small>STRIDE: {{ v.stride }} · Perspectiva {{ v.perspective }} · Sin test real</small>
+              </article>
+            </div>
+            <div class="section-title"><h4>Resultados reales · Ñandutest</h4></div>
+            <div class="real">
+              <p v-if="!selected.task_id">No hay tarea vinculada. Para comprobar el objetivo, autorizá una tarea en Ñandutest y asociá su ID al crear un nuevo expediente.</p>
+              <template v-else>
+                <p>ID de tarea: <strong>#{{ selected.task_id }}</strong> · Dominio: <strong>{{ selected.target }}</strong></p>
+                <p>Estado de autorización: <strong>{{ selected.ndt_status.authorization_status || 'Sin consultar' }}</strong></p>
+                <p>Comprobaciones observadas: <strong>{{ selected.ndt_status.checks?.length || 0 }}</strong> · Hallazgos confirmados declarados: <strong>{{ selected.ndt_status.confirmed_findings_count ?? 'Sin consultar' }}</strong></p>
+                <p v-if="selected.check_result.outcome">Último intento: <strong>{{ selected.check_result.outcome }}</strong> · modo {{ selected.check_result.mode }}</p>
+                <div class="run-controls">
+                  <button type="button" class="outline" :disabled="working || !capabilities?.nandutest_bridge_configured" @click="refreshEvidence">
+                    Consultar autorización y evidencias
+                  </button>
+                  <button type="button" class="primary" :disabled="working || !selected.ndt_status.approved || !capabilities?.nandutest_bridge_configured" @click="runPassiveCheck">
+                    Solicitar comprobación pasiva autorizada
+                  </button>
+                </div>
+                <p v-if="!capabilities?.nandutest_bridge_configured" class="hint">La conexión firmada entre las dos plataformas aún requiere configuración para obtener evidencias.</p>
+              </template>
+            </div>
+            <div class="report-note">El reporte separa amenazas modeladas, evaluaciones analíticas y resultados realmente registrados. Un resultado correcto de HTTPS no confirma ni descarta vulnerabilidades de otros vectores.</div>
+          </template>
+        </section>
+      </div>
+    </div>
+  </TenonderaShell>
+</template>
+
+<script setup>
+import { onMounted, ref, computed } from 'vue'
+import { useRoute } from 'vue-router'
+import service from '../api'
+import TenonderaShell from '../components/TenonderaShell.vue'
+
+const route = useRoute()
+const target = ref('')
+const objective = ref('Solicito un pentest autorizado de este objetivo. Primero modelar amenazas y priorizar los vectores de autenticación, APIs, exposición, datos y continuidad. Mostrar únicamente resultados verificables.')
+const projectID = ref(typeof route.query.proyecto === 'string' ? route.query.proyecto : '')
+const taskID = ref('')
+const ticket = ref('')
+const confirmedScope = ref(false)
+const consentContext = ref(false)
+const selected = ref(null)
+const capabilities = ref(null)
+const error = ref('')
+const working = ref(false)
+const history = ref([])
+const bridgeStatus = computed(() => !selected.value?.task_id ? 'Sin vincular' : selected.value.ndt_status.approved ? 'Autorizada' : 'Pendiente')
+
+async function loadCases() {
+  try {
+    const response = await service.get('/api/security-exercises/cases')
+    history.value = response.data || []
+  } catch (e) { error.value = e.message || 'No se pudo consultar el historial.' }
+}
+onMounted(async () => {
+  try {
+    const response = await service.get('/api/security-exercises/capabilities')
+    capabilities.value = response.data
+    await loadCases()
+  } catch (e) { error.value = e.message || 'Módulo de seguridad no disponible.' }
+})
+async function createCase() {
+  if (working.value) return
+  working.value = true
+  error.value = ''
+  try {
+    const response = await service.post('/api/security-exercises/cases', {
+      target: target.value.trim().toLowerCase(), objective: objective.value.trim(),
+      project_id: projectID.value.trim() || null,
+      task_id: taskID.value ? Number(taskID.value) : null,
+      approval_ticket: ticket.value.trim(), confirmed_scope: confirmedScope.value,
+      getangiru_consent: consentContext.value,
+    })
+    selected.value = response.data
+    await loadCases()
+  } catch (e) { error.value = e.message || 'No se pudo modelar el objetivo.' }
+  finally { working.value = false }
+}
+async function refreshEvidence() {
+  if (!selected.value || working.value) return
+  working.value = true
+  error.value = ''
+  try {
+    const response = await service.post('/api/security-exercises/cases/' + encodeURIComponent(selected.value.id) + '/refresh', {})
+    selected.value = response.data
+    await loadCases()
+  } catch (e) { error.value = e.message || 'No se pudo consultar Ñandutest.' }
+  finally { working.value = false }
+}
+async function runPassiveCheck() {
+  if (!selected.value?.ndt_status.approved || working.value) return
+  if (!window.confirm('¿Confirmás una comprobación HTTPS HEAD únicamente para ' + selected.value.target + '? Ñandutest debe mantener una autorización vigente y sus límites de frecuencia.')) return
+  working.value = true
+  error.value = ''
+  try {
+    const response = await service.post('/api/security-exercises/cases/' + encodeURIComponent(selected.value.id) + '/check', { confirm_passive_check: true })
+    selected.value = response.data
+    await loadCases()
+  } catch (e) { error.value = e.message || 'Ñandutest no pudo realizar la comprobación.' }
+  finally { working.value = false }
+}
+function downloadReport() {
+  if (!selected.value) return
+  window.open('/api/security-exercises/cases/' + encodeURIComponent(selected.value.id) + '/report', '_blank', 'noopener,noreferrer')
+}
+</script>
+
+<style scoped>
+.security-exercise{display:grid;gap:22px}
+.hero{background:#fff;border:1px solid #dfebf3;border-radius:18px;padding:28px 30px;box-shadow:0 7px 25px #14304d0a}
+.kicker{font-size:10px;color:#0d91a4;letter-spacing:.13em;font-weight:850}
+.hero h2{font-size:clamp(21px,2.5vw,30px);letter-spacing:-.045em;margin:10px 0;color:#103359}
+.hero p{max-width:820px;font-size:13px;line-height:1.65;color:#607b91}
+.pills{display:flex;flex-wrap:wrap;gap:8px;margin-top:17px}
+.pills span{border-radius:50px;background:#eaf5fa;color:#1e6980;font-size:11px;padding:7px 10px}
+.layout{display:grid;grid-template-columns:minmax(315px,.88fr) minmax(340px,1.2fr);gap:20px;align-items:start}
+.editor,.results{border:1px solid #dfeaf3;background:#fff;border-radius:16px;box-shadow:0 8px 26px #173b570c;min-width:0}
+.editor{padding:24px}.editor h3{font-size:19px;margin:0 0 15px}.editor label:not(.check){display:block;font-size:12px;font-weight:780;margin:17px 0 7px}
+.editor input:not([type=checkbox]),.editor textarea{width:100%;border:1px solid #cedfe9;border-radius:9px;padding:11px 12px;font:inherit;font-size:12px;line-height:1.55;color:#16405b;background:#fbfdff;outline:none;min-width:0}
+.editor input:focus,.editor textarea:focus{border-color:#0596b0}.editor textarea{resize:vertical}
+.editor small,.editor em{font-size:10px;color:#7890a3;font-style:normal}
+.input-row{display:grid;grid-template-columns:1fr 1.3fr;gap:10px}
+.check{display:flex;gap:9px;font-size:11px;color:#476a83;line-height:1.55;margin-top:15px;align-items:flex-start}
+.check input{margin-top:2px;min-width:17px;min-height:17px;accent-color:#058fb0}
+.primary,.outline,.export{border-radius:9px;border:0;background:#057aa7;color:white;font-weight:780;padding:12px 13px;font-size:12px;cursor:pointer}
+.primary:disabled,.outline:disabled{opacity:.42;cursor:not-allowed}.editor>.primary{width:100%;margin-top:18px}
+.outline,.export{background:#f5fafc;border:1px solid #cbe2ed;color:#0b708b}
+.error{background:#fff0f2;border-radius:9px;padding:11px;color:#a5283b;font-size:12px;line-height:1.5;margin-top:14px}
+.constraints{background:#f6f9fd;border:1px solid #e3edf3;border-radius:10px;padding:15px;margin-top:18px}
+.constraints strong{font-size:12px;color:#194c69}.constraints p{font-size:11px;line-height:1.7;color:#678092;margin:7px 0 0}
+.saved{border-top:1px solid #e3eaf1;margin-top:20px;padding-top:16px;display:grid;gap:7px}.saved>strong{font-size:12px;margin-bottom:6px}.saved-item{background:#fafcfe;border:1px solid #e6eef4;border-radius:9px;padding:9px 11px;text-align:left;cursor:pointer;color:#175977;font-size:12px;display:grid;gap:4px}.saved-item small{color:#8299ab}
+.results-top{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:22px 24px;border-bottom:1px solid #e6edf3}.results-top h3{font-size:19px;margin:7px 0}.results-top p{font-size:11px;color:#648297;line-height:1.55}
+.empty{min-height:390px;padding:35px;text-align:center;display:flex;flex-direction:column;justify-content:center;align-items:center}.empty-icon{font-size:60px;color:#138fad}.empty strong{font-size:17px}.empty p{font-size:12px;line-height:1.7;max-width:390px;color:#718c9f;margin-top:12px}
+.stat-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:9px;padding:22px 24px 10px}.stat-grid article{border:1px solid #e3edf2;background:#f8fbfd;border-radius:10px;padding:12px;display:grid;gap:7px;min-width:0}.stat-grid span{font-size:10px;color:#71869a}.stat-grid strong{font-size:13px;color:#12506c;overflow-wrap:anywhere}
+.section-title{padding:20px 24px 8px;display:flex;justify-content:space-between;gap:10px;align-items:center}.section-title h4{margin:0;font-size:14px}.section-title span{font-size:10px;color:#7b92a3}
+.vector-list{display:grid;gap:9px;padding:7px 24px}.vector{background:#fcfdff;border:1px solid #e0eaf1;border-radius:10px;padding:12px 14px}.vector-head{display:flex;justify-content:space-between;gap:10px}.vector strong{font-size:12px}.vector-head span{color:#8a6941;background:#fff4e5;padding:3px 7px;border-radius:50px;font-size:10px;white-space:nowrap}.vector p{font-size:11px;color:#5f7a8e;line-height:1.55;margin:8px 0}.vector small{color:#879bad;font-size:10px}
+.real{padding:12px 24px 22px}.real p{font-size:12px;line-height:1.7;color:#5f7a8e}.real strong{color:#155274}.run-controls{display:flex;flex-wrap:wrap;gap:8px;margin-top:15px}.hint{color:#96632b!important}.report-note{padding:16px 24px;background:#f1f7fa;border-top:1px solid #e3edf3;font-size:11px;line-height:1.65;color:#58788a}
+@media(max-width:1100px){.layout{grid-template-columns:1fr}}
+@media(max-width:620px){.hero{padding:20px}.editor{padding:18px}.input-row{grid-template-columns:1fr}.stat-grid{padding:14px;grid-template-columns:1fr 1fr}.results-top{padding:18px}.vector-list{padding:7px 14px}.section-title{padding:17px 14px 7px}.real{padding:12px 14px 20px}.run-controls button{width:100%}}
+</style>
