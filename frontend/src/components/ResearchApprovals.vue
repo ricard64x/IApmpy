@@ -20,10 +20,9 @@
         <label for="grant-domain">Dominio exacto autorizado</label>
         <input id="grant-domain" v-model.trim="domain" :disabled="busy" placeholder="objetivo-autorizado.com" />
       </div>
-      <div>
-        <label for="grant-task">Tarea autorizada en Ñandutest</label>
-        <input id="grant-task" type="number" min="1" v-model="taskID" :disabled="busy" placeholder="ID real de tarea existente" />
-        <small class="project-help">Copiá el número de tarea desde Ñandutest → Tareas. Tenonderã verificará que exista antes de aprobar; no utilices números de ejemplo.</small>
+      <div class="auto-task">
+        <strong>Ñandutest · Aprovisionamiento automático</strong>
+        <p>Al aprobar, Tenonderã creará la tarea técnica y su registro de auditoría. No necesitás ingresar a Ñandutest ni copiar ningún ID.</p>
       </div>
       <div>
         <label for="grant-expiry">Vigencia</label>
@@ -48,9 +47,10 @@
         <input id="grant-note" v-model="note" :disabled="busy" maxlength="256" placeholder="Evaluación autorizada del servicio" />
       </div>
     </div>
-    <label class="grant-check"><input type="checkbox" v-model="allowPassive" :disabled="busy" /> Permitir comprobaciones HTTPS pasivas sujetas al alcance y frecuencia de Ñandutest</label>
+    <label class="grant-check"><input type="checkbox" v-model="allowPassive" :disabled="busy" /> Activar revisiones HTTPS pasivas automáticas, limitadas al dominio exacto aprobado</label>
+    <p class="project-help">Las comprobaciones pasivas tienen un intervalo técnico mínimo de 60 minutos y un período inicial de hasta 7 días. No se ejecutan pruebas intrusivas ni se desactivan controles de protección.</p>
     <div class="actions">
-      <button type="button" class="approve" :disabled="busy || !researcherID || !domain || !taskID" @click="approve">
+      <button type="button" class="approve" :disabled="busy || !researcherID || !domain" @click="approve">
         {{ busy ? 'Procesando…' : 'Aprobar investigador para este objetivo' }}
       </button>
       <span>La aprobación es revocable y queda registrada.</span>
@@ -81,9 +81,8 @@ const projects = ref([])
 const projectsUnavailable = ref(false)
 const researcherID = ref('')
 const domain = ref('')
-const taskID = ref('')
 const projectID = ref('')
-const days = ref(30)
+const days = ref(7)
 const note = ref('')
 const allowPassive = ref(true)
 const busy = ref(false)
@@ -114,7 +113,7 @@ async function load() {
 onMounted(load)
 
 async function approve() {
-  if (busy.value || !researcherID.value || !domain.value || !taskID.value) return
+  if (busy.value || !researcherID.value || !domain.value) return
   busy.value = true
   error.value = ''
   success.value = ''
@@ -122,13 +121,14 @@ async function approve() {
     const response = await service.post('/api/security-exercises/approvals', {
       researcher_id: researcherID.value,
       target: domain.value.trim(),
-      task_id: Number(taskID.value),
       project_id: projectID.value.trim() || null,
       expires_days: days.value,
       allow_passive: allowPassive.value,
       note: note.value.trim(),
     })
-    success.value = 'Investigador aprobado para ' + response.data.target + '. Puede avanzar con las fases permitidas sin nuevas confirmaciones.'
+    success.value = 'Investigador aprobado para ' + response.data.target +
+      '. Ñandutest creó automáticamente la tarea interna #' + response.data.task_id +
+      '. Las comprobaciones pasivas quedan sujetas a su alcance y frecuencia.'
     projectID.value = ''
     await load()
     emit('changed')
@@ -166,6 +166,8 @@ p{font-size:12px;line-height:1.6;color:#59788e;margin:0 0 15px}
 label:not(.grant-check){display:block;font-size:11px;font-weight:750;color:#31536b;margin:0 0 6px}
 input:not([type=checkbox]),select{width:100%;min-width:0;border:1px solid #d2e0e9;border-radius:9px;background:#fbfdff;padding:10px;color:#163c58;font-size:12px}
 .project-help{display:block;font-size:10px;color:#69899d;margin-top:6px;line-height:1.55}
+.auto-task{background:#f0f8fb;border:1px solid #cee7ef;border-radius:10px;padding:12px 13px}
+.auto-task strong{font-size:12px;color:#155776}.auto-task p{margin:7px 0 0;font-size:11px}
 .grant-check{display:flex;align-items:start;gap:9px;font-size:11px;color:#426b80}
 .grant-check input{accent-color:#067fa7;margin-top:2px}
 .actions{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:16px}
