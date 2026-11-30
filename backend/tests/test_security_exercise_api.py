@@ -34,6 +34,7 @@ class SecurityExerciseApiTests(unittest.TestCase):
             patch.object(api, "_mandates", return_value=self.mandates),
             patch.object(api, "get_user", side_effect=lambda uid: self.researcher if uid == self.researcher["id"] else None),
             patch.object(api, "getangiru_context", return_value={"engine": "stride_reglas", "getangiru_status": "sin_contexto"}),
+            patch.object(api, "_validate_task_link", return_value={"task_id": 1234, "mode": "passive_https", "approved_domain": ""}),
         )
 
     def _stack(self, user):
@@ -94,6 +95,50 @@ class SecurityExerciseApiTests(unittest.TestCase):
             details = self.client.get("/api/security-exercises/cases")
             self.assertEqual(details.status_code, 200)
             self.assertEqual(len(details.get_json()["data"]), 1)
+
+    def test_admin_rejects_missing_nandutest_task_before_grant(self):
+        from app.services.security_exercise import NandutestTaskNotFound
+        with self._stack(self.admin):
+            with patch.object(api, "_validate_task_link", side_effect=NandutestTaskNotFound(
+                    "La tarea Ñandutest #123456 no está disponible.")):
+                response = self._grant(task=123456)
+                self.assertEqual(response.status_code, 422, response.get_json())
+                self.assertIn("#123456", response.get_json()["error"])
+            self.assertEqual(self.mandates.list_all(), [])
+
+    def test_admin_rejects_task_with_conflicting_domain(self):
+        real_validator = api._validate_task_link
+        with self._stack(self.admin):
+            with patch.object(api, "_validate_task_link", side_effect=real_validator):
+                with patch.object(api, "NandutestBridge") as bridge:
+                    bridge.return_value.request.return_value = {
+                        "task_id": 1234, "mode": "passive_https",
+                        "approved_domain": "another.example.com",
+                    }
+                    result = self._grant()
+                    self.assertEqual(result.status_code, 422, result.get_json())
+                    self.assertIn("otro dominio", result.get_json()["error"])
+                    self.assertEqual(self.mandates.list_all(), [])
+
+    def test_bridge_404_is_a_missing_task_not_authentication_outage(self):
+        from app.services.security_exercise import NandutestBridge, NandutestTaskNotFound
+        from unittest.mock import MagicMock
+        mock_response = MagicMock(status_code=404)
+        fake_client = MagicMock()
+        fake_client.__enter__.return_value.request.return_value = mock_response
+        with patch("app.services.security_exercise.httpx.Client", return_value=fake_client):
+            with self.assertRaisesRegex(NandutestTaskNotFound, "123456"):
+                NandutestBridge(secret="test-secret-value-longer-than-32-bytes").request(123456, "GET")
+
+    def test_bridge_409_keeps_scope_error_not_transport_error(self):
+        from app.services.security_exercise import NandutestBridge, AssessmentInvalid
+        from unittest.mock import MagicMock
+        mock_response = MagicMock(status_code=409)
+        fake_client = MagicMock()
+        fake_client.__enter__.return_value.request.return_value = mock_response
+        with patch("app.services.security_exercise.httpx.Client", return_value=fake_client):
+            with self.assertRaisesRegex(AssessmentInvalid, "piloto no está aprobado"):
+                NandutestBridge(secret="test-secret-value-longer-than-32-bytes").request(123456, "GET")
 
     def test_no_active_check_without_nandutest_prior_approval(self):
         with self._stack(self.admin):

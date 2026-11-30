@@ -43,6 +43,11 @@ class BridgeUnavailable(RuntimeError):
     pass
 
 
+class NandutestTaskNotFound(AssessmentInvalid):
+    """A signed request succeeded, but Ñandutest has no such live task."""
+    pass
+
+
 def valid_domain(raw: str) -> str:
     if not isinstance(raw, str):
         raise AssessmentInvalid("Indicá un dominio exacto del alcance autorizado.")
@@ -198,12 +203,22 @@ class NandutestBridge:
                 response = client.request(method, self.base + path, content=raw, headers=headers)
                 # Do not forward backend error bodies, tickets or diagnostics.
                 if response.status_code != 200:
+                    if response.status_code == 404:
+                        raise NandutestTaskNotFound(
+                            f"La tarea Ñandutest #{task_id} no está disponible. "
+                            "Abrí Ñandutest → Tareas, copiá el ID real de una tarea existente "
+                            "y vinculalo a una nueva autorización del administrador."
+                        )
                     if response.status_code in (401, 403):
                         raise BridgeUnavailable("Autenticación entre servicios rechazada.")
                     if response.status_code in (409, 429):
                         raise AssessmentInvalid("El piloto no está aprobado, el alcance cambió o todavía no corresponde otra verificación.")
                     raise BridgeUnavailable("Ñandutest no devolvió una respuesta disponible.")
                 payload = response.json()
+        except AssessmentInvalid:
+            # Domain/task/scheduling validation is not a transport outage.
+            # AssessmentInvalid subclasses ValueError and must not be masked.
+            raise
         except (httpx.TimeoutException, httpx.TransportError, ValueError) as exc:
             raise BridgeUnavailable("Ñandutest no está disponible para esta consulta.") from exc
         if not isinstance(payload, dict):
