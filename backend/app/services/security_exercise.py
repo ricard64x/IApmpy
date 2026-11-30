@@ -181,6 +181,64 @@ class NandutestBridge:
     def configured() -> bool:
         return len(os.getenv("TENONDERA_BRIDGE_SECRET", "")) >= 32
 
+    def provision(self, *, domain: str, administrator_id: str,
+                  researcher_id: str, allow_passive: bool,
+                  expires_days: int = 7, interval_minutes: int = 60) -> dict:
+        """Create an internal, restricted Ñandutest task after admin approval.
+
+        The provision service does not run scans. It creates a single-domain
+        passive HTTPS pilot and an audit record. No task ID is needed in UI.
+        """
+        target = valid_domain(domain)
+        if type(allow_passive) is not bool:
+            raise AssessmentInvalid("La modalidad de prueba debe estar explícitamente aprobada.")
+        if type(expires_days) is not int or not 1 <= expires_days <= 90:
+            raise AssessmentInvalid("Vigencia de autorización inválida.")
+        if type(interval_minutes) is not int or not 60 <= interval_minutes <= 1440:
+            raise AssessmentInvalid("La frecuencia pasiva debe ser de al menos 60 minutos.")
+        if not administrator_id or not researcher_id:
+            raise AssessmentInvalid("La autorización debe identificar administrador e investigador.")
+        req = {
+            "request_id": secrets.token_hex(16),
+            "domain": target,
+            "administrator_ref": hashlib.sha256(administrator_id.encode()).hexdigest()[:32],
+            "researcher_ref": hashlib.sha256(researcher_id.encode()).hexdigest()[:32],
+            "interval_minutes": interval_minutes,
+            "expires_days": min(expires_days, 7),
+            "allow_passive": allow_passive,
+        }
+        path = "/api/integrations/tenondera/v1/provision"
+        raw = json.dumps(req, separators=(",", ":"), ensure_ascii=False).encode()
+        ts, nonce = str(int(time.time())), secrets.token_hex(16)
+        signed = b"\n".join((b"POST", path.encode(), ts.encode(), nonce.encode(), raw))
+        signature = hmac.new(self.secret.encode(), signed, hashlib.sha256).hexdigest()
+        headers = {
+            "X-Tenondera-Timestamp": ts,
+            "X-Tenondera-Nonce": nonce,
+            "X-Tenondera-Signature": signature,
+            "Content-Type": "application/json", "Accept": "application/json",
+        }
+        try:
+            with httpx.Client(timeout=15, follow_redirects=False, trust_env=False) as client:
+                response = client.request("POST", self.base + path, content=raw, headers=headers)
+                if response.status_code in (401, 403):
+                    raise BridgeUnavailable("Ñandutest rechazó la firma de aprovisionamiento.")
+                if response.status_code in (400, 409, 422):
+                    raise AssessmentInvalid("Ñandutest rechazó el dominio o los controles de alcance.")
+                if response.status_code not in (200, 201):
+                    raise BridgeUnavailable("Ñandutest no pudo crear la tarea interna de revisión.")
+                result = response.json()
+        except AssessmentInvalid:
+            raise
+        except (httpx.TransportError, httpx.TimeoutException, ValueError) as exc:
+            raise BridgeUnavailable("No se pudo registrar la tarea en Ñandutest.") from exc
+        if (not isinstance(result, dict) or type(result.get("task_id")) is not int
+                or result["task_id"] <= 0 or result.get("approved_domain") != target
+                or result.get("mode") != "passive_https"
+                or result.get("automatically_provisioned") is not True):
+            raise BridgeUnavailable("Ñandutest devolvió un aprovisionamiento incompatible.")
+        return result
+
     def request(self, task_id: int, method: str, body: dict | None = None) -> dict:
         if not isinstance(task_id, int) or not 1 <= task_id <= 2_000_000_000:
             raise AssessmentInvalid("Referencia de tarea Ñandutest inválida.")
