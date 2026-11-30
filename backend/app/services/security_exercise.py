@@ -161,6 +161,22 @@ def getangiru_context(project_id: str | None, target: str, *, consent: bool = Fa
                     context["engine"] = "getangiru_memoria_stride"
         except (OSError, RuntimeError, ValueError):
             context["getangiru_status"] = "memoria_no_disponible"
+    # Previous Ñandutest observations contribute to future STRIDE ordering,
+    # without claiming vulnerabilities or retraining any model.
+    try:
+        from ..config import Config
+        from .security_telemetry import SecurityTelemetryStore
+        historical = SecurityTelemetryStore(Config.UPLOAD_FOLDER).summary(target)
+        context["security_telemetry"] = historical
+        if historical["passive_observations"]:
+            signals = context.setdefault("signals", {})
+            signals["resilience"] = signals.get("resilience", 0) + historical["availability_errors"]
+            context["memory_count"] += historical["passive_observations"]
+            if context["getangiru_status"] == "sin_contexto":
+                context["getangiru_status"] = "metricas_locales"
+                context["engine"] = "getangiru_telemetria_stride"
+    except (OSError, RuntimeError, ValueError, TypeError, sqlite3.Error):
+        context["security_telemetry"] = {"status": "no_disponible"}
     return context
 
 
