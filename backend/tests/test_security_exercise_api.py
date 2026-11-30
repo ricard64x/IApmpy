@@ -8,6 +8,7 @@ from flask import Flask
 from app.api import security_exercise as api
 from app.services.research_approvals import ResearchApprovalStore
 from app.services.security_exercise import SecurityExerciseStore
+from app.services.security_telemetry import SecurityTelemetryStore
 
 
 class SecurityExerciseApiTests(unittest.TestCase):
@@ -15,6 +16,7 @@ class SecurityExerciseApiTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.store = SecurityExerciseStore(self.temp.name)
         self.mandates = ResearchApprovalStore(self.temp.name)
+        self.telemetry = SecurityTelemetryStore(self.temp.name)
         app = Flask(__name__)
         app.config["TESTING"] = True
         app.register_blueprint(api.security_exercise_bp, url_prefix="/api/security-exercises")
@@ -32,6 +34,11 @@ class SecurityExerciseApiTests(unittest.TestCase):
             patch.object(api, "current_user", return_value=user),
             patch.object(api, "_store", return_value=self.store),
             patch.object(api, "_mandates", return_value=self.mandates),
+            patch.object(api, "_metrics", return_value=self.telemetry),
+            patch.object(api, "_read_bridge", return_value={
+                "task_id": 1234, "approved": False, "approved_domain": "example.com",
+                "mode": "passive_https", "checks": [],
+            }),
             patch.object(api, "get_user", side_effect=lambda uid: self.researcher if uid == self.researcher["id"] else None),
             patch.object(api, "getangiru_context", return_value={"engine": "stride_reglas", "getangiru_status": "sin_contexto"}),
             patch.object(api, "_validate_task_link", return_value={"task_id": 1234, "mode": "passive_https", "approved_domain": ""}),
@@ -84,11 +91,10 @@ class SecurityExerciseApiTests(unittest.TestCase):
             admin_case = self._create()
             self.assertEqual(admin_case.status_code, 201, admin_case.get_json())
         with self._stack(self.researcher):
-            with patch.object(api, "NandutestBridge") as bridge:
-                case = self._create()
-                self.assertEqual(case.status_code, 201, case.get_json())
-                self.assertEqual(case.get_json()["data"]["state"], "modelado")
-                bridge.assert_not_called()
+            case = self._create()
+            self.assertEqual(case.status_code, 201, case.get_json())
+            self.assertEqual(case.get_json()["data"]["state"], "modelado")
+            self.assertFalse(case.get_json()["data"]["ndt_status"]["approved"])
             for wrong_target, wrong_task in (("another.example.com", 1234), ("example.com", 9999)):
                 denied = self._create(wrong_target, wrong_task)
                 self.assertEqual(denied.status_code, 403)
@@ -146,29 +152,29 @@ class SecurityExerciseApiTests(unittest.TestCase):
         with self._stack(self.researcher):
             case_id = self._create().get_json()["data"]["id"]
             with patch.object(api, "NandutestBridge") as bridge:
-                bridge.return_value.request.return_value = {
-                    "task_id": 1234, "approved_domain": "example.com",
-                    "mode": "passive_https", "approved": False,
-                }
                 denial = self.client.post(f"/api/security-exercises/cases/{case_id}/check", json={})
                 self.assertEqual(denial.status_code, 409)
-                bridge.return_value.request.assert_called_once_with(1234, "GET")
+                bridge.return_value.request.assert_not_called()
 
     def test_approved_researcher_runs_passive_check_without_extra_prompts(self):
         with self._stack(self.admin):
             grant = self._grant().get_json()["data"]
         with self._stack(self.researcher):
             case_id = self._create().get_json()["data"]["id"]
-            with patch.object(api, "NandutestBridge") as bridge:
-                bridge.return_value.request.side_effect = [
-                    {"task_id": 1234, "approved": True, "approved_domain": "example.com", "mode": "passive_https"},
-                    {"task_id": 1234, "outcome": "ok", "mode": "passive_https"},
-                    {"task_id": 1234, "approved": True, "approved_domain": "example.com", "mode": "passive_https", "checks": []},
-                ]
-                answer = self.client.post(f"/api/security-exercises/cases/{case_id}/check", json={})
-                self.assertEqual(answer.status_code, 200, answer.get_json())
-                self.assertEqual(bridge.return_value.request.call_count, 3)
-                self.assertEqual(answer.get_json()["data"]["state"], "comprobacion_pasiva")
+            with patch.object(api, "_read_bridge", return_value={
+                "task_id": 1234, "approved": True, "approved_domain": "example.com",
+                "mode": "passive_https", "checks": [],
+            }):
+                with patch.object(api, "NandutestBridge") as bridge:
+                    bridge.return_value.request.return_value = {
+                        "task_id": 1234, "outcome": "ok", "mode": "passive_https",
+                    }
+                    answer = self.client.post(f"/api/security-exercises/cases/{case_id}/check", json={})
+                    self.assertEqual(answer.status_code, 200, answer.get_json())
+                    bridge.return_value.request.assert_called_once_with(
+                        1234, "POST", {"domain": "example.com"},
+                    )
+                    self.assertEqual(answer.get_json()["data"]["state"], "comprobacion_pasiva")
             report = self.client.get(f"/api/security-exercises/cases/{case_id}/report")
             self.assertEqual(report.status_code, 200)
             self.assertIn(b"no ejecutados", report.data)
@@ -260,6 +266,69 @@ class SecurityExerciseApiTests(unittest.TestCase):
                 self.assertEqual(
                     valid.get_json()["data"]["project_id"], "proj_aaaaaaaaaaaa",
                 )
+
+    def test_administrator_provisions_automatically_without_task_id(self):
+        with self._stack(self.admin):
+            with patch.object(api, "NandutestBridge") as Bridge:
+                Bridge.return_value.provision.return_value = {
+                    "task_id": 7788, "approved_domain": "example.com",
+                    "mode": "passive_https", "automatically_provisioned": True,
+                }
+                response = self.client.post("/api/security-exercises/approvals", json={
+                    "researcher_id": "researcher-ci", "target": "example.com",
+                    "expires_days": 7, "allow_passive": True,
+                })
+                self.assertEqual(response.status_code, 201, response.get_json())
+                self.assertEqual(response.get_json()["data"]["task_id"], 7788)
+                Bridge.return_value.provision.assert_called_once()
+        with self._stack(self.researcher):
+            response = self._create(task_id=7788)
+            self.assertEqual(response.status_code, 201, response.get_json())
+
+    def test_non_admin_cannot_provision_and_model_only_scope_stays_inactive(self):
+        with self._stack(self.researcher):
+            with patch.object(api, "NandutestBridge") as Bridge:
+                response = self.client.post("/api/security-exercises/approvals", json={
+                    "researcher_id": "researcher-ci", "target": "example.com",
+                    "allow_passive": True,
+                })
+                self.assertEqual(response.status_code, 403)
+                Bridge.assert_not_called()
+        with self._stack(self.admin):
+            with patch.object(api, "NandutestBridge") as Bridge:
+                Bridge.return_value.provision.return_value = {
+                    "task_id": 7788, "approved_domain": "example.com",
+                    "mode": "passive_https", "automatically_provisioned": True,
+                }
+                response = self.client.post("/api/security-exercises/approvals", json={
+                    "researcher_id": "researcher-ci", "target": "example.com",
+                    "allow_passive": False, "expires_days": 7,
+                })
+                self.assertEqual(response.status_code, 201)
+                self.assertFalse(Bridge.return_value.provision.call_args.kwargs["allow_passive"])
+
+    def test_telemetry_metrics_are_scoped_and_not_fabricated(self):
+        self.assertEqual(self.telemetry.summary("example.com")["passive_observations"], 0)
+        with self._stack(self.admin):
+            self._grant(allow_passive=False)
+        with self._stack(self.researcher):
+            case = self._create().get_json()["data"]
+            self.telemetry.observe_ndt(case, {
+                "checks": [{"checked_at":"2026-11-30T00:00:00Z",
+                           "outcome":"ok","http_status":200,"latency_ms":30}],
+            })
+            self.telemetry.observe_ndt(case, {
+                "checks": [{"checked_at":"2026-11-30T00:00:00Z",
+                           "outcome":"ok","http_status":200,"latency_ms":30}],
+            })
+            result = self.client.get("/api/security-exercises/metrics?target=example.com")
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.get_json()["data"]["passive_observations"], 1)
+            self.assertFalse(result.get_json()["data"]["model_retrained"])
+        with self._stack(self.other):
+            self.assertEqual(self.client.get(
+                "/api/security-exercises/metrics?target=example.com"
+            ).status_code, 404)
 
     def test_cross_user_isolation(self):
         with self._stack(self.admin):
