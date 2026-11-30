@@ -40,6 +40,7 @@
           </option>
         </select>
         <small class="project-help">Seleccioná un proyecto existente. No escribas el nombre, un dominio ni la URL. Para autorizar un pentest sin vincular una simulación, dejá «Sin proyecto».</small>
+        <small v-if="projectsUnavailable" class="project-help">No se pudo cargar la lista de proyectos; podés continuar con «Sin proyecto».</small>
       </div>
       <div>
         <label for="grant-note">Motivo / mandato (opcional)</label>
@@ -76,6 +77,7 @@ const emit = defineEmits(['changed'])
 const users = ref([])
 const grants = ref([])
 const projects = ref([])
+const projectsUnavailable = ref(false)
 const researcherID = ref('')
 const domain = ref('')
 const taskID = ref('')
@@ -95,7 +97,10 @@ async function load() {
     const [u, g, p] = await Promise.all([
       service.get('/api/auth/users'),
       service.get('/api/security-exercises/approvals'),
-      service.get('/api/graph/project/list?limit=500'),
+      service.get('/api/graph/project/list?limit=500').catch(() => {
+        projectsUnavailable.value = true
+        return { data: [] }
+      }),
     ])
     users.value = u.data || []
     grants.value = g.data || []
