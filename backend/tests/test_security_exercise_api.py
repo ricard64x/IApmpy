@@ -130,6 +130,16 @@ class SecurityExerciseApiTests(unittest.TestCase):
             with self.assertRaisesRegex(NandutestTaskNotFound, "123456"):
                 NandutestBridge(secret="test-secret-value-longer-than-32-bytes").request(123456, "GET")
 
+    def test_bridge_409_keeps_scope_error_not_transport_error(self):
+        from app.services.security_exercise import NandutestBridge, AssessmentInvalid
+        from unittest.mock import MagicMock
+        mock_response = MagicMock(status_code=409)
+        fake_client = MagicMock()
+        fake_client.__enter__.return_value.request.return_value = mock_response
+        with patch("app.services.security_exercise.httpx.Client", return_value=fake_client):
+            with self.assertRaisesRegex(AssessmentInvalid, "piloto no está aprobado"):
+                NandutestBridge(secret="test-secret-value-longer-than-32-bytes").request(123456, "GET")
+
     def test_no_active_check_without_nandutest_prior_approval(self):
         with self._stack(self.admin):
             self._grant()
