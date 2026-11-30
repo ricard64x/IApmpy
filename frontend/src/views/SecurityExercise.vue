@@ -192,17 +192,26 @@ function startVoice() {
 onUnmounted(() => { try { recognition?.abort() } catch (_) { /* audio is not persisted */ } })
 
 function processVoiceCommand() {
-  const spoken = voiceTranscript.value.trim().toLocaleLowerCase('es-PY')
+  const spoken = voiceTranscript.value.trim().toLocaleLowerCase('es-PY').replace(/\s+punto\s+/g, '.')
   if (!spoken || working.value) return
-  const extracted = spoken.match(/(?:dominio|objetivo|sobre|para)\s+([a-z0-9][a-z0-9.-]+\.[a-z]{2,})/i)
+  const extracted = spoken.match(/(?:dominio|objetivo|sobre|para|con)\s+([a-z0-9][a-z0-9.-]+\.[a-z]{2,})/i)
   if (extracted) {
     if (isAdmin.value) {
       target.value = extracted[1].replace(/\.$/, '').toLowerCase()
       voiceNotice.value = 'Dominio cargado: ' + target.value + '. Revisá el alcance y pulsá Generar modelo de amenazas para autorizar la ejecución pasiva.'
     } else {
-      voiceNotice.value = 'Un investigador solo puede elegir objetivos autorizados por el administrador.'
+      const grant = activeGrants.value.find(item => item.id === selectedGrantId.value)
+      const requested = extracted[1].replace(/\.$/, '').toLowerCase()
+      if (!grant || grant.target !== requested) {
+        voiceNotice.value = 'El objetivo solicitado por voz no está incluido en la autorización vigente.'
+      } else if (/probar|hacer una prueba|iniciar|evaluar|ejecutar/.test(spoken)) {
+        voiceNotice.value = 'Iniciando el ejercicio del dominio autorizado mediante la orden de voz.'
+        createCase()
+      } else {
+        voiceNotice.value = 'Objetivo reconocido y autorizado. Decí «iniciar revisión» para continuar.'
+      }
     }
-  } else if (/iniciar|comenzar|ejecutar|revisar|evaluar/.test(spoken)) {
+  } else if (/iniciar|comenzar|ejecutar|revisar|evaluar|probar|hacer una prueba/.test(spoken)) {
     if (!isAdmin.value && !selectedGrantId.value) {
       voiceNotice.value = 'Primero seleccioná una autorización vigente del administrador.'
     } else if (!target.value || objective.value.length < 10) {
