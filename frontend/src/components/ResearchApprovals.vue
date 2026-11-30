@@ -22,7 +22,8 @@
       </div>
       <div>
         <label for="grant-task">Tarea autorizada en Ñandutest</label>
-        <input id="grant-task" type="number" min="1" v-model="taskID" :disabled="busy" placeholder="123" />
+        <input id="grant-task" type="number" min="1" v-model="taskID" :disabled="busy" placeholder="ID real de tarea existente" />
+        <small class="project-help">Copiá el número de tarea desde Ñandutest → Tareas. Tenonderã verificará que exista antes de aprobar; no utilices números de ejemplo.</small>
       </div>
       <div>
         <label for="grant-expiry">Vigencia</label>
