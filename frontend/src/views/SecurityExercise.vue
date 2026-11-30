@@ -16,9 +16,24 @@
         </div>
       </section>
       <ResearchApprovals v-if="isAdmin" @changed="refreshCapabilities" />
+      <section class="voice-console" aria-label="Órdenes de voz para seguridad">
+        <div class="voice-head">
+          <div><span class="kicker">🎙️ CONTROL POR VOZ</span><h3>Indicá la orden en español</h3>
+            <p>Ejemplos: «iniciar revisión», «consultar evidencias», «generar informe» o «preparar dominio procesa.com.py».</p></div>
+          <button type="button" class="outline" :disabled="voiceListening" @click="startVoice">
+            {{ voiceListening ? 'Escuchando…' : '🎤 Hablar' }}
+          </button>
+        </div>
+        <div class="voice-input-row">
+          <input v-model="voiceTranscript" placeholder="También podés escribir aquí la orden" :disabled="voiceListening" @keydown.enter.prevent="processVoiceCommand" />
+          <button type="button" class="outline" :disabled="working || !voiceTranscript.trim()" @click="processVoiceCommand">Ejecutar orden</button>
+        </div>
+        <p class="voice-note" role="status">{{ voiceNotice || 'La autorización del administrador sigue siendo obligatoria. El audio no se almacena en Tenonderã.' }}</p>
+      </section>
       <div class="layout">
         <section class="editor">
           <h3>Solicitud desde la simulación</h3>
+          <p class="permission-help">Tenonderã crea la tarea, coordina una comprobación HTTPS pasiva según el alcance y registra las evidencias en Ñandutest. Getangiru reutiliza métricas reales para priorizar futuros análisis.</p>
           <template v-if="isResearcher">
             <label for="researcher-mandate">Autorización vigente del administrador</label>
             <select id="researcher-mandate" v-model="selectedGrantId" class="mandate-select" @change="applySelectedGrant">
@@ -36,8 +51,8 @@
           <textarea id="objective" v-model="objective" rows="5" maxlength="1200" :disabled="working" placeholder="Ej.: Modelar las amenazas a la plataforma de pagos y ejecutar una prueba de intrusión autorizada, con controles de autenticación, API, perímetro y resiliencia."></textarea>
           <small>{{ objective.length }} / 1200 caracteres</small>
           <div v-if="isAdmin" class="input-row">
-            <div><label for="task-id">ID de tarea en Ñandutest <em>(opcional)</em></label>
-              <input id="task-id" v-model="taskID" type="number" min="1" inputmode="numeric" placeholder="Ej.: 1254" :disabled="working" /></div>
+            <div><label for="task-id">Tarea de Ñandutest</label>
+              <p class="permission-help" id="task-id">Automática. Tenonderã la creará al iniciar el ejercicio; no necesitás un ID manual.</p></div>
             <div><label for="scope-note">Autorización</label>
               <p id="scope-note" class="permission-help">Administrador: mandato único. No se necesita otro ticket para generar el expediente.</p></div>
           </div>
@@ -93,7 +108,7 @@
             </div>
             <div class="section-title"><h4>Resultados reales · Ñandutest</h4></div>
             <div class="real">
-              <p v-if="!selected.task_id">No hay tarea vinculada. Para comprobar el objetivo, autorizá una tarea en Ñandutest y asociá su ID al crear un nuevo expediente.</p>
+              <p v-if="!selected.task_id">Este expediente no tiene una tarea técnica. Creá una nueva revisión desde Tenonderã para aprovisionarla automáticamente.</p>
               <template v-else>
                 <p>ID de tarea: <strong>#{{ selected.task_id }}</strong> · Dominio: <strong>{{ selected.target }}</strong></p>
                 <p>Estado de autorización: <strong>{{ selected.ndt_status.authorization_status || 'Sin consultar' }}</strong></p>
@@ -110,7 +125,8 @@
                 <p v-if="!capabilities?.nandutest_bridge_configured" class="hint">La conexión firmada entre las dos plataformas aún requiere configuración para obtener evidencias.</p>
               </template>
             </div>
-            <div class="report-note">El reporte separa amenazas modeladas, evaluaciones analíticas y resultados realmente registrados. Un resultado correcto de HTTPS no confirma ni descarta vulnerabilidades de otros vectores.</div>
+            <div class="report-note">El reporte separa amenazas modeladas, evaluaciones analíticas y resultados realmente registrados. Un resultado correcto de HTTPS no confirma ni descarta vulnerabilidades de otros vectores. Las métricas históricas alimentan Getangiru sin reentrenar automáticamente el modelo.</div>
+            <div class="security-metrics" v-if="selected && metrics"><strong>Telemetría de seguridad</strong><p>{{ metrics.passive_observations }} observaciones HTTPS pasivas · {{ metrics.availability_errors }} errores de disponibilidad · Datos históricos, no hallazgos confirmados</p></div>
           </template>
         </section>
       </div>
@@ -119,7 +135,7 @@
 </template>
 
 <script setup>
-import { onMounted, ref, computed } from 'vue'
+import { onMounted, onUnmounted, ref, computed } from 'vue'
 import { activeUser } from '../api/auth'
 import ResearchApprovals from '../components/ResearchApprovals.vue'
 import { useRoute } from 'vue-router'
@@ -146,6 +162,73 @@ const error = ref('')
 const working = ref(false)
 const history = ref([])
 const bridgeStatus = computed(() => !selected.value?.task_id ? 'Sin vincular' : selected.value.ndt_status.approved ? 'Autorizada' : 'Pendiente')
+const metrics = ref(null)
+const voiceTranscript = ref('')
+const voiceListening = ref(false)
+const voiceNotice = ref('')
+let recognition = null
+
+function startVoice() {
+  const Speech = window.SpeechRecognition || window.webkitSpeechRecognition
+  if (!Speech) {
+    voiceNotice.value = 'Este navegador no admite reconocimiento de voz. Escribí la orden para continuar.'
+    return
+  }
+  if (voiceListening.value) return
+  recognition = new Speech()
+  recognition.lang = 'es-PY'
+  recognition.continuous = false
+  recognition.interimResults = false
+  recognition.onresult = event => {
+    const message = event.results?.[0]?.[0]?.transcript || ''
+    voiceTranscript.value = message.slice(0, 500)
+    processVoiceCommand()
+  }
+  recognition.onerror = () => { voiceNotice.value = 'No fue posible reconocer la voz. También podés escribir la orden.' }
+  recognition.onend = () => { voiceListening.value = false }
+  try { recognition.start(); voiceListening.value = true; voiceNotice.value = 'Escuchando…' }
+  catch (_) { voiceListening.value = false; voiceNotice.value = 'No se pudo iniciar el micrófono.' }
+}
+onUnmounted(() => { try { recognition?.abort() } catch (_) { /* audio is not persisted */ } })
+
+function processVoiceCommand() {
+  const spoken = voiceTranscript.value.trim().toLocaleLowerCase('es-PY')
+  if (!spoken || working.value) return
+  const extracted = spoken.match(/(?:dominio|objetivo|sobre|para)\s+([a-z0-9][a-z0-9.-]+\.[a-z]{2,})/i)
+  if (extracted) {
+    if (isAdmin.value) {
+      target.value = extracted[1].replace(/\.$/, '').toLowerCase()
+      voiceNotice.value = 'Dominio cargado: ' + target.value + '. Revisá el alcance y pulsá Generar modelo de amenazas para autorizar la ejecución pasiva.'
+    } else {
+      voiceNotice.value = 'Un investigador solo puede elegir objetivos autorizados por el administrador.'
+    }
+  } else if (/iniciar|comenzar|ejecutar|revisar|evaluar/.test(spoken)) {
+    if (!isAdmin.value && !selectedGrantId.value) {
+      voiceNotice.value = 'Primero seleccioná una autorización vigente del administrador.'
+    } else if (!target.value || objective.value.length < 10) {
+      voiceNotice.value = 'Seleccioná un objetivo y describí la prueba antes de ejecutarla.'
+    } else {
+      voiceNotice.value = 'Orden autorizada: preparando modelo, revisión pasiva y auditoría.'
+      createCase()
+    }
+  } else if (/consultar|actualizar|evidencias|estado/.test(spoken)) {
+    voiceNotice.value = selected.value ? 'Consultando evidencias autorizadas de Ñandutest.' : 'Seleccioná un expediente para consultar evidencias.'
+    if (selected.value) refreshEvidence()
+  } else if (/informe|reporte|exportar|descargar/.test(spoken)) {
+    voiceNotice.value = selected.value ? 'Preparando el informe disponible.' : 'Generá o elegí un expediente antes de solicitar un informe.'
+    if (selected.value) downloadReport()
+  } else {
+    voiceNotice.value = 'Orden no reconocida. Probá «iniciar revisión», «consultar evidencias» o «generar informe».'
+  }
+}
+
+async function loadMetrics() {
+  if (!selected.value?.target) { metrics.value = null; return }
+  try {
+    const response = await service.get('/api/security-exercises/metrics?target=' + encodeURIComponent(selected.value.target))
+    metrics.value = response.data || null
+  } catch (_) { metrics.value = null }
+}
 
 function applySelectedGrant() {
   const grant = activeGrants.value.find(item => item.id === selectedGrantId.value)
@@ -195,6 +278,7 @@ async function createCase() {
     })
     selected.value = response.data
     await loadCases()
+    await loadMetrics()
   } catch (e) { error.value = e.message || 'No se pudo modelar el objetivo.' }
   finally { working.value = false }
 }
@@ -206,6 +290,7 @@ async function refreshEvidence() {
     const response = await service.post('/api/security-exercises/cases/' + encodeURIComponent(selected.value.id) + '/refresh', {})
     selected.value = response.data
     await loadCases()
+    await loadMetrics()
   } catch (e) { error.value = e.message || 'No se pudo consultar Ñandutest.' }
   finally { working.value = false }
 }
@@ -218,6 +303,7 @@ async function runPassiveCheck() {
     const response = await service.post('/api/security-exercises/cases/' + encodeURIComponent(selected.value.id) + '/check', {})
     selected.value = response.data
     await loadCases()
+    await loadMetrics()
   } catch (e) { error.value = e.message || 'Ñandutest no pudo realizar la comprobación.' }
   finally { working.value = false }
 }
@@ -261,4 +347,13 @@ function downloadReport() {
 .real{padding:12px 24px 22px}.real p{font-size:12px;line-height:1.7;color:#5f7a8e}.real strong{color:#155274}.run-controls{display:flex;flex-wrap:wrap;gap:8px;margin-top:15px}.hint{color:#96632b!important}.report-note{padding:16px 24px;background:#f1f7fa;border-top:1px solid #e3edf3;font-size:11px;line-height:1.65;color:#58788a}
 @media(max-width:1100px){.layout{grid-template-columns:1fr}}
 @media(max-width:620px){.hero{padding:20px}.editor{padding:18px}.input-row{grid-template-columns:1fr}.stat-grid{padding:14px;grid-template-columns:1fr 1fr}.results-top{padding:18px}.vector-list{padding:7px 14px}.section-title{padding:17px 14px 7px}.real{padding:12px 14px 20px}.run-controls button{width:100%}}
+</style>
+<style scoped>
+.voice-console{background:#fff;border:1px solid #deebf3;border-radius:17px;padding:18px 22px;display:grid;gap:11px}
+.voice-head{display:flex;justify-content:space-between;align-items:center;gap:13px}
+.voice-head h3{font-size:17px;margin:5px 0}.voice-head p,.voice-note{font-size:11px;line-height:1.6;color:#648199;margin:4px 0}
+.voice-input-row{display:flex;gap:9px}.voice-input-row input{flex:1;min-width:0;border:1px solid #cce0ed;background:#fafdff;padding:10px;border-radius:8px;font:inherit;font-size:12px}
+.voice-note{margin:0}.security-metrics{margin:14px 24px;padding:12px;border:1px solid #deebf3;border-radius:10px;font-size:12px}
+.security-metrics p{font-size:11px;line-height:1.6;color:#5d7d91}
+@media(max-width:650px){.voice-head,.voice-input-row{flex-direction:column;align-items:stretch}.voice-console{padding:15px}}
 </style>
