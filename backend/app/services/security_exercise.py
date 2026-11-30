@@ -215,6 +215,10 @@ class NandutestBridge:
                         raise AssessmentInvalid("El piloto no está aprobado, el alcance cambió o todavía no corresponde otra verificación.")
                     raise BridgeUnavailable("Ñandutest no devolvió una respuesta disponible.")
                 payload = response.json()
+        except AssessmentInvalid:
+            # Domain/task/scheduling validation is not a transport outage.
+            # AssessmentInvalid subclasses ValueError and must not be masked.
+            raise
         except (httpx.TimeoutException, httpx.TransportError, ValueError) as exc:
             raise BridgeUnavailable("Ñandutest no está disponible para esta consulta.") from exc
         if not isinstance(payload, dict):
