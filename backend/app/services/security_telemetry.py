@@ -76,7 +76,7 @@ class SecurityTelemetryStore:
                 "mode": "passive_https",
             }
             key = hashlib.sha256(
-                json.dumps((task, safe), sort_keys=True).encode()
+                json.dumps((case["owner_id"], task, safe), sort_keys=True).encode()
             ).hexdigest()
             written += self.record_event(case, "pilot_observation", safe, event_key=key)
         if isinstance(check_result, dict) and check_result:
