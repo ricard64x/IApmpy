@@ -175,6 +175,47 @@ class SecurityExerciseApiTests(unittest.TestCase):
                 })
                 self.assertEqual(denied.status_code, 403)
 
+    def test_optional_project_selector_and_actionable_validation(self):
+        with self._stack(self.admin):
+            payload = {
+                "researcher_id": "researcher-ci",
+                "target": "example.com",
+                "task_id": 1234,
+                "expires_days": 30,
+                "allow_passive": True,
+            }
+            # Leaving the optional dropdown on "Sin proyecto" is valid.
+            empty = self.client.post(
+                "/api/security-exercises/approvals",
+                json={**payload, "project_id": "   "},
+            )
+            self.assertEqual(empty.status_code, 201, empty.get_json())
+            self.assertIsNone(empty.get_json()["data"]["project_id"])
+
+            # A project name must never be silently accepted as scope.
+            bad = self.client.post(
+                "/api/security-exercises/approvals",
+                json={**payload, "project_id": "Pentest Wally"},
+            )
+            self.assertEqual(bad.status_code, 422)
+            self.assertIn("lista", bad.get_json()["error"])
+
+            invalid_type = self.client.post(
+                "/api/security-exercises/approvals",
+                json={**payload, "project_id": ["proj_aaaaaaaaaaaa"]},
+            )
+            self.assertEqual(invalid_type.status_code, 422)
+
+            with patch.object(api, "can_access_project", return_value=True):
+                valid = self.client.post(
+                    "/api/security-exercises/approvals",
+                    json={**payload, "project_id": " proj_aaaaaaaaaaaa "},
+                )
+                self.assertEqual(valid.status_code, 201, valid.get_json())
+                self.assertEqual(
+                    valid.get_json()["data"]["project_id"], "proj_aaaaaaaaaaaa",
+                )
+
     def test_cross_user_isolation(self):
         with self._stack(self.admin):
             self._grant()
