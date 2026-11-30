@@ -107,8 +107,9 @@ class SecurityExerciseApiTests(unittest.TestCase):
             self.assertEqual(self.mandates.list_all(), [])
 
     def test_admin_rejects_task_with_conflicting_domain(self):
+        real_validator = api._validate_task_link
         with self._stack(self.admin):
-            with patch.object(api, "_validate_task_link", wraps=api._validate_task_link):
+            with patch.object(api, "_validate_task_link", side_effect=real_validator):
                 with patch.object(api, "NandutestBridge") as bridge:
                     bridge.return_value.request.return_value = {
                         "task_id": 1234, "mode": "passive_https",
