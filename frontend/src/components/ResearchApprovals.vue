@@ -33,7 +33,13 @@
       </div>
       <div>
         <label for="grant-project">Proyecto Tenonderã (opcional)</label>
-        <input id="grant-project" v-model.trim="projectID" :disabled="busy" placeholder="proj_…" />
+        <select id="grant-project" v-model="projectID" :disabled="busy">
+          <option value="">Sin proyecto — solo autorizar el objetivo</option>
+          <option v-for="project in projects" :key="project.project_id" :value="project.project_id">
+            {{ project.name || 'Proyecto sin nombre' }} ({{ project.project_id }})
+          </option>
+        </select>
+        <small class="project-help">Seleccioná un proyecto existente. No escribas el nombre, un dominio ni la URL. Para autorizar un pentest sin vincular una simulación, dejá «Sin proyecto».</small>
       </div>
       <div>
         <label for="grant-note">Motivo / mandato (opcional)</label>
@@ -69,6 +75,7 @@ import service from '../api'
 const emit = defineEmits(['changed'])
 const users = ref([])
 const grants = ref([])
+const projects = ref([])
 const researcherID = ref('')
 const domain = ref('')
 const taskID = ref('')
@@ -85,12 +92,15 @@ const formatDate = timestamp => new Date(timestamp * 1000).toLocaleDateString('e
 
 async function load() {
   try {
-    const [u, g] = await Promise.all([
+    const [u, g, p] = await Promise.all([
       service.get('/api/auth/users'),
       service.get('/api/security-exercises/approvals'),
+      service.get('/api/graph/project/list?limit=500'),
     ])
     users.value = u.data || []
     grants.value = g.data || []
+    projects.value = (p.data || []).filter(item => typeof item.project_id === 'string' && /^proj_[a-f0-9]{12}$/.test(item.project_id))
+    if (projectID.value && !projects.value.some(item => item.project_id === projectID.value)) projectID.value = ''
   } catch (err) {
     error.value = err.message || 'No se pudieron consultar las autorizaciones.'
   }
@@ -113,6 +123,7 @@ async function approve() {
       note: note.value.trim(),
     })
     success.value = 'Investigador aprobado para ' + response.data.target + '. Puede avanzar con las fases permitidas sin nuevas confirmaciones.'
+    projectID.value = ''
     await load()
     emit('changed')
   } catch (err) {
@@ -148,6 +159,7 @@ p{font-size:12px;line-height:1.6;color:#59788e;margin:0 0 15px}
 .form-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:15px 0}
 label:not(.grant-check){display:block;font-size:11px;font-weight:750;color:#31536b;margin:0 0 6px}
 input:not([type=checkbox]),select{width:100%;min-width:0;border:1px solid #d2e0e9;border-radius:9px;background:#fbfdff;padding:10px;color:#163c58;font-size:12px}
+.project-help{display:block;font-size:10px;color:#69899d;margin-top:6px;line-height:1.55}
 .grant-check{display:flex;align-items:start;gap:9px;font-size:11px;color:#426b80}
 .grant-check input{accent-color:#067fa7;margin-top:2px}
 .actions{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:16px}
