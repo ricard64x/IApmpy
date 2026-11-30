@@ -71,6 +71,20 @@ def _current_grant(case, require_passive=False):
     )
 
 
+def _validate_task_link(task_id, target):
+    """Read-only validation: require a real Ñandutest task before issuing a mandate."""
+    status = NandutestBridge().request(task_id, "GET")
+    if status.get("task_id") != task_id or status.get("mode") != "passive_https":
+        raise AssessmentInvalid("La tarea de Ñandutest no devolvió un vínculo válido.")
+    approved_domain = status.get("approved_domain") or ""
+    if approved_domain and approved_domain != target:
+        raise AssessmentInvalid(
+            "La tarea de Ñandutest está vinculada a otro dominio. "
+            "Seleccioná una tarea correspondiente exactamente al objetivo autorizado."
+        )
+    return status
+
+
 def _read_bridge(case):
     if case["task_id"] is None:
         raise AssessmentInvalid("Vinculá una tarea existente de Ñandutest para consultar evidencias reales.")
@@ -146,11 +160,16 @@ def approve_researcher():
             return _err("Ese proyecto no existe o no está disponible. "
                         "Elegí otro proyecto de la lista o «Sin proyecto».", 404)
     try:
+        target = valid_domain(body.get("target"))
+        task_id = body.get("task_id")
+        if type(task_id) is not int or not 1 <= task_id <= 2_000_000_000:
+            raise AssessmentInvalid("Indicá un ID real y positivo de tarea Ñandutest.")
+        _validate_task_link(task_id, target)
         grant = _mandates().grant(
             admin_id=current_user()["id"],
             researcher_id=researcher_id,
-            target=body.get("target"),
-            task_id=body.get("task_id"),
+            target=target,
+            task_id=task_id,
             project_id=project_id,
             allow_passive=body.get("allow_passive", True),
             expires_days=body.get("expires_days", 30),
@@ -158,6 +177,9 @@ def approve_researcher():
         )
     except AssessmentInvalid as exc:
         return _err(str(exc), 422)
+    except BridgeUnavailable:
+        return _err("No se puede verificar la tarea en Ñandutest en este momento. "
+                    "Revisá la integración antes de aprobar.", 503)
     return jsonify({"success": True, "data": grant}), 201
 
 
@@ -265,7 +287,7 @@ def refresh_case(run_id):
     except AssessmentInvalid as exc:
         return _err(str(exc), 409)
     except BridgeUnavailable:
-        return _err("La conexión autenticada con Ñandutest no está disponible.", 503)
+        return _err("Ñandutest no respondió a la solicitud firmada. Verificá el servicio y la integración.", 503)
 
 
 @security_exercise_bp.post("/cases/<run_id>/check")
@@ -299,7 +321,7 @@ def request_check(run_id):
     except AssessmentInvalid as exc:
         return _err(str(exc), 409)
     except BridgeUnavailable:
-        return _err("No se pudo realizar o verificar la comprobación en Ñandutest.", 503)
+        return _err("Ñandutest no pudo completar o verificar esta comprobación. Revisá su servicio.", 503)
 
 
 @security_exercise_bp.get("/cases/<run_id>/report")
