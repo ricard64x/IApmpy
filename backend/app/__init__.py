@@ -93,6 +93,11 @@ def create_app(config_class=Config):
     from .services.ontology_queue import start_worker
     start_worker()
 
+    # One persistent-process worker reads signed, already-approved Ñandutest
+    # metadata every five minutes. It never performs a target network check.
+    from .services.security_telemetry_worker import start_security_telemetry_worker
+    start_security_telemetry_worker(Config.UPLOAD_FOLDER)
+
     # 健康检查
     @app.route('/health')
     def health():

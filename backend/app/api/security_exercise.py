@@ -14,6 +14,7 @@ from flask import Blueprint, Response, jsonify, request
 from ..auth import is_admin, current_user, can_access_project, get_user
 from ..config import Config
 from ..services.research_approvals import ResearchApprovalStore
+from ..services.security_telemetry import SecurityTelemetryStore
 from ..services.security_exercise import (
     AssessmentInvalid, BridgeUnavailable, NandutestBridge,
     SecurityExerciseStore, getangiru_context, markdown_report,
@@ -47,6 +48,10 @@ def _store():
 
 def _mandates():
     return ResearchApprovalStore(Config.UPLOAD_FOLDER)
+
+
+def _metrics():
+    return SecurityTelemetryStore(Config.UPLOAD_FOLDER)
 
 
 def _get(run_id):
@@ -107,7 +112,10 @@ def capabilities():
         "distributed_network_tests": False,
         "active_exploitation": False,
         "nandutest_bridge_configured": NandutestBridge.configured(),
-        "requires_approved_nandutest_task": True,
+        "requires_approved_nandutest_task": False,
+        "automatic_task_provisioning": True,
+        "automatic_passive_checks": True,
+        "getangiru_continuous_telemetry": "local_metrics_without_model_retraining",
         "pilot_mode": "passive_https",
         "reports": "markdown_persistente",
         "role": user["role"],
@@ -162,17 +170,31 @@ def approve_researcher():
     try:
         target = valid_domain(body.get("target"))
         task_id = body.get("task_id")
-        if type(task_id) is not int or not 1 <= task_id <= 2_000_000_000:
-            raise AssessmentInvalid("Indicá un ID real y positivo de tarea Ñandutest.")
-        _validate_task_link(task_id, target)
+        allow_passive = body.get("allow_passive", True)
+        expires_days = body.get("expires_days", 30)
+        if type(allow_passive) is not bool or type(expires_days) is not int:
+            raise AssessmentInvalid("La modalidad y vigencia deben ser válidas.")
+        if task_id is None:
+            # Only an authenticated administrator can request this signed
+            # privileged provisioning step. No public or researcher route.
+            provisioned = NandutestBridge().provision(
+                domain=target, administrator_id=current_user()["id"],
+                researcher_id=researcher_id, allow_passive=allow_passive,
+                expires_days=expires_days, interval_minutes=60,
+            )
+            task_id = provisioned["task_id"]
+        else:
+            if type(task_id) is not int or not 1 <= task_id <= 2_000_000_000:
+                raise AssessmentInvalid("Referencia de tarea inválida.")
+            _validate_task_link(task_id, target)
         grant = _mandates().grant(
             admin_id=current_user()["id"],
             researcher_id=researcher_id,
             target=target,
             task_id=task_id,
             project_id=project_id,
-            allow_passive=body.get("allow_passive", True),
-            expires_days=body.get("expires_days", 30),
+            allow_passive=allow_passive,
+            expires_days=expires_days,
             note=body.get("note", ""),
         )
     except AssessmentInvalid as exc:
@@ -228,6 +250,13 @@ def create_case():
         task_id = body.get("task_id") or None
         if task_id is not None and (type(task_id) is not int or not 1 <= task_id <= 2_000_000_000):
             raise AssessmentInvalid("ID de tarea Ñandutest inválido.")
+        if task_id is None and _admin():
+            provisioned = NandutestBridge().provision(
+                domain=target, administrator_id=current_user()["id"],
+                researcher_id=current_user()["id"], allow_passive=True,
+                expires_days=7, interval_minutes=60,
+            )
+            task_id = provisioned["task_id"]
         ticket = body.get("approval_ticket", "")
         if not isinstance(ticket, str):
             raise AssessmentInvalid("Referencia de aprobación inválida.")
@@ -253,6 +282,38 @@ def create_case():
         )
         if _researcher():
             _mandates().record_execution(grant_id=grant["id"], actor_id=current_user()["id"], action="model")
+        _metrics().record_event(case, "model", {
+            "method": "STRIDE",
+            "vector_count": len(model.get("vectors", [])),
+            "source": "getangiru_metric_history",
+            "network_test": False,
+        })
+        # A single administrator mandate is enough; the researcher does not
+        # have to visit Ñandutest or approve each technical phase again.
+        # The remote pilot still enforces exact scope and a >=60 min interval.
+        permitted = _admin() or (_researcher() and grant.get("allow_passive") is True)
+        if permitted and task_id is not None:
+            try:
+                status = _read_bridge(case)
+                case = _store().update(case["id"], case["owner_id"],
+                                       state=case["state"], ndt_status=status)
+                _metrics().observe_ndt(case, status)
+                if status.get("approved") is True:
+                    try:
+                        outcome = NandutestBridge().request(task_id, "POST", {"domain": target})
+                        latest = _read_bridge(case)
+                        case = _store().update(case["id"], case["owner_id"],
+                            state="comprobacion_pasiva", ndt_status=latest,
+                            check_result=outcome)
+                        _metrics().observe_ndt(case, latest, outcome)
+                    except AssessmentInvalid:
+                        # The Nandutest scheduler may have run already;
+                        # never claim a check was executed if it was not.
+                        pass
+            except (AssessmentInvalid, BridgeUnavailable):
+                # Preserve the modeled case and its audit trail even if a
+                # passive check is unavailable or outside its lease.
+                pass
         return jsonify({"success": True, "data": case}), 201
     except AssessmentInvalid as exc:
         return _err(str(exc), 422)
@@ -281,6 +342,7 @@ def refresh_case(run_id):
     try:
         status = _read_bridge(case)
         updated = _store().update(run_id, case["owner_id"], state=case["state"], ndt_status=status)
+        _metrics().observe_ndt(updated, status)
         if _researcher():
             _mandates().record_execution(grant_id=grant["id"], actor_id=current_user()["id"], action="status")
         return jsonify({"success": True, "data": updated})
@@ -315,6 +377,7 @@ def request_check(run_id):
         latest = _read_bridge(case)
         updated = _store().update(run_id, case["owner_id"], state="comprobacion_pasiva",
                                   ndt_status=latest, check_result=outcome)
+        _metrics().observe_ndt(updated, latest, outcome)
         if _researcher():
             _mandates().record_execution(grant_id=grant["id"], actor_id=current_user()["id"], action="passive_check")
         return jsonify({"success": True, "data": updated})
@@ -331,7 +394,35 @@ def export_case(run_id):
     case = _get(run_id)
     if not case:
         return _err("Expediente no disponible.", 404)
-    response = Response(markdown_report(case), mimetype="text/markdown; charset=utf-8")
+    historical = _metrics().summary(case["target"],
+        owner_id=None if _admin() else current_user()["id"])
+    report_text = markdown_report(case) + (
+        "\n## 5. Telemetría histórica y aprendizaje de Getangiru\n\n"
+        f"- Observaciones pasivas (muestra reciente): {historical['passive_observations']}\n"
+        f"- Errores de disponibilidad observados: {historical['availability_errors']}\n"
+        "- Clasificación: métricas técnicas, no vulnerabilidades confirmadas.\n"
+        "- Uso: contexto para priorizar evaluaciones posteriores; no reentrenamiento automático del modelo.\n"
+    )
+    _metrics().record_event(case, "report", {"format": "markdown", "contains_evidence": True})
+    response = Response(report_text, mimetype="text/markdown; charset=utf-8")
     response.headers["Content-Disposition"] = f'attachment; filename="seguridad-{run_id}.md"'
     response.headers["Cache-Control"] = "no-store"
     return response
+
+
+@security_exercise_bp.get("/metrics")
+def security_metrics():
+    if not _permitted():
+        return _err("Acceso restringido.", 403)
+    target = request.args.get("target", "").strip().lower()
+    try:
+        target = valid_domain(target)
+    except AssessmentInvalid:
+        return _err("Elegí un dominio autorizado válido.", 422)
+    # The target must have an accessible case. A researcher cannot enumerate
+    # unrelated organizations' security observations.
+    visible = _store().list_all() if _admin() else _store().list(current_user()["id"])
+    if not any(case["target"] == target for case in visible):
+        return _err("No hay expedientes disponibles para este objetivo.", 404)
+    data = _metrics().summary(target, owner_id=None if _admin() else current_user()["id"])
+    return jsonify({"success": True, "data": data})

@@ -76,6 +76,41 @@ class SecurityExerciseUnitTests(unittest.TestCase):
             s.NandutestBridge(secret="x"*48,base="http://artex-global-py.fly.dev")
         self.assertEqual(s.NandutestBridge(secret="x"*48).base,"https://artex-global-py.fly.dev")
 
+    def test_automatic_signed_provisioning_has_no_real_network(self):
+        bridge=s.NandutestBridge(secret="z"*48)
+        seen=[]
+        class Response:
+            status_code=201
+            def json(self):
+                return {"task_id":144, "approved_domain":"procesa.com.py",
+                        "mode":"passive_https","automatically_provisioned":True}
+        class Client:
+            def __init__(self,**kwargs): pass
+            def __enter__(self): return self
+            def __exit__(self,*args): return False
+            def request(self,method,url,content,headers):
+                seen.append((method,url,json.loads(content),headers))
+                return Response()
+        with patch.object(s.httpx,"Client",Client):
+            result=bridge.provision(
+                domain="procesa.com.py", administrator_id="admin-ci",
+                researcher_id="researcher-ci", allow_passive=True,
+                expires_days=7, interval_minutes=60,
+            )
+        self.assertEqual(result["task_id"],144)
+        self.assertEqual(len(seen),1)
+        method,url,body,headers=seen[0]
+        self.assertEqual(method,"POST")
+        self.assertEqual(url,"https://artex-global-py.fly.dev/api/integrations/tenondera/v1/provision")
+        self.assertEqual(body["domain"],"procesa.com.py")
+        self.assertTrue(body["allow_passive"])
+        self.assertEqual(body["interval_minutes"],60)
+        self.assertEqual(body["expires_days"],7)
+        self.assertEqual(len(body["request_id"]),32)
+        self.assertEqual(len(headers["X-Tenondera-Signature"]),64)
+        self.assertNotIn("admin-ci",json.dumps(body))
+        self.assertNotIn("researcher-ci",json.dumps(body))
+
     def test_signed_bridge_has_no_credentials_in_body(self):
         bridge=s.NandutestBridge(secret="z"*48)
         class DummyResponse:
