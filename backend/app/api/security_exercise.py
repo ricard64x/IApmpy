@@ -128,12 +128,23 @@ def approve_researcher():
     user = get_user(researcher_id)
     if not user or user.get("role") != "researcher" or not user.get("active"):
         return _err("El usuario no es un investigador activo.", 422)
-    project_id = body.get("project_id") or None
+    # Project linkage is optional. Accept blank whitespace as no project,
+    # but require a real, explicitly selected ID when a project is provided.
+    raw_project = body.get("project_id")
+    if raw_project is None:
+        project_id = None
+    elif isinstance(raw_project, str):
+        project_id = raw_project.strip() or None
+    else:
+        return _err("Seleccioná un proyecto de la lista o «Sin proyecto».", 422)
     if project_id is not None:
-        if not isinstance(project_id, str) or not PROJECT_RE.fullmatch(project_id):
-            return _err("Proyecto inválido.", 422)
+        if not PROJECT_RE.fullmatch(project_id):
+            return _err("Seleccioná un proyecto existente de la lista o «Sin proyecto». "
+                        "El identificador debe tener el formato proj_ seguido de 12 caracteres hexadecimales; "
+                        "no ingreses nombres ni dominios.", 422)
         if not can_access_project(project_id):
-            return _err("Proyecto no disponible.", 404)
+            return _err("Ese proyecto no existe o no está disponible. "
+                        "Elegí otro proyecto de la lista o «Sin proyecto».", 404)
     try:
         grant = _mandates().grant(
             admin_id=current_user()["id"],
