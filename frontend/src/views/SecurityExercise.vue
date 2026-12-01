@@ -24,7 +24,7 @@
             <select id="researcher-mandate" v-model="selectedGrantId" class="mandate-select" @change="applySelectedGrant">
               <option value="">Seleccioná un objetivo autorizado</option>
               <option v-for="grant in activeGrants" :key="grant.id" :value="grant.id">
-                {{ grant.target }} · Ñandutest #{{ grant.task_id }} · {{ grant.allow_passive ? 'comprobación pasiva permitida' : 'solo modelado' }}
+                {{ grant.target }} · {{ grant.allow_passive ? 'comprobación pasiva permitida' : 'solo modelado' }}
               </option>
             </select>
             <p class="permission-help" v-if="!activeGrants.length">El administrador todavía no te asignó un objetivo. Solicitá su aprobación en el panel de usuarios.</p>
@@ -41,7 +41,7 @@
             <div><label for="scope-note">Autorización</label>
               <p id="scope-note" class="permission-help">Administrador: mandato único. No se necesita otro ticket para generar el expediente.</p></div>
           </div>
-          <p v-if="isResearcher && selectedGrantId" class="permission-help">Tarea Ñandutest #{{ taskID }} · Se mantiene el alcance del administrador.</p>
+          <p v-if="isResearcher && selectedGrantId" class="permission-help">El expediente se vinculará a la tarea asociada a esta autorización.</p>
           <label for="project-id">Proyecto Tenonderã <em>(opcional)</em></label>
           <input id="project-id" v-model.trim="projectID" placeholder="proj_…" :readonly="isResearcher" :disabled="working" />
           <label class="check"><input type="checkbox" v-model="consentContext" :disabled="working"/><span>Autorizo consultar el contexto limitado del grafo o memoria de Getangiru para este objetivo.</span></label>
@@ -151,12 +151,10 @@ function applySelectedGrant() {
   const grant = activeGrants.value.find(item => item.id === selectedGrantId.value)
   if (!grant) {
     target.value = ''
-    taskID.value = ''
     projectID.value = ''
     return
   }
   target.value = grant.target
-  taskID.value = String(grant.task_id)
   projectID.value = grant.project_id || ''
 }
 
@@ -187,10 +185,12 @@ async function createCase() {
   error.value = ''
   try {
     const response = await service.post('/api/security-exercises/cases', {
-      target: target.value.trim().toLowerCase(), objective: objective.value.trim(),
-      project_id: projectID.value.trim() || null,
-      task_id: taskID.value ? Number(taskID.value) : null,
-      approval_ticket: '',
+      ...(isResearcher.value ? { approval_id: selectedGrantId.value } : {
+        target: target.value.trim().toLowerCase(),
+        project_id: projectID.value.trim() || null,
+        task_id: taskID.value ? Number(taskID.value) : null,
+      }),
+      objective: objective.value.trim(),
       getangiru_consent: consentContext.value,
     })
     selected.value = response.data

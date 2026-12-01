@@ -73,11 +73,15 @@ def _current_grant(case, require_passive=False):
 
 def _validate_task_link(task_id, target):
     """Read-only validation: require a real Ñandutest task before issuing a mandate."""
+    return _bridge_status(task_id, target)
+
+
+def _bridge_status(task_id, target):
     status = NandutestBridge().request(task_id, "GET")
     if status.get("task_id") != task_id or status.get("mode") != "passive_https":
         raise AssessmentInvalid("La tarea de Ñandutest no devolvió un vínculo válido.")
     approved_domain = status.get("approved_domain") or ""
-    if approved_domain and approved_domain != target:
+    if approved_domain and valid_domain(approved_domain) != valid_domain(target):
         raise AssessmentInvalid(
             "La tarea de Ñandutest está vinculada a otro dominio. "
             "Seleccioná una tarea correspondiente exactamente al objetivo autorizado."
@@ -88,10 +92,11 @@ def _validate_task_link(task_id, target):
 def _read_bridge(case):
     if case["task_id"] is None:
         raise AssessmentInvalid("Vinculá una tarea existente de Ñandutest para consultar evidencias reales.")
-    status = NandutestBridge().request(case["task_id"], "GET")
-    if (status.get("approved_domain") != case["target"]
-            or status.get("mode") != "passive_https"):
-        raise AssessmentInvalid("La tarea Ñandutest no corresponde exactamente al dominio del ejercicio.")
+    status = _bridge_status(case["task_id"], case["target"])
+    if not status.get("approved_domain"):
+        raise AssessmentInvalid(
+            "La tarea vinculada todavía no tiene un dominio aprobado en Ñandutest."
+        )
     return status
 
 
@@ -208,9 +213,26 @@ def create_case():
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
         return _err("Se necesita un objeto JSON.", 422)
-    if set(body) - {"target", "objective", "project_id", "task_id", "approval_ticket", "confirmed_scope", "getangiru_consent"}:
+    if set(body) - {"target", "objective", "project_id", "task_id", "approval_ticket", "confirmed_scope", "getangiru_consent", "approval_id"}:
         return _err("La solicitud incluye campos no reconocidos.", 422)
+    grant = None
     try:
+        if "approval_id" in body:
+            if not _researcher() or {"target", "project_id", "task_id"} & body.keys():
+                return _err("Seleccioná una autorización sin modificar su alcance.", 422)
+            approval_id = body["approval_id"]
+            if not isinstance(approval_id, str) or not TICKET_RE.fullmatch(approval_id):
+                return _err("Autorización inválida.", 422)
+            grant = next((
+                item for item in _mandates().available(researcher_id=current_user()["id"])
+                if item["id"] == approval_id
+            ), None)
+            if grant is None:
+                return _err("La autorización no está vigente o no está asignada a este investigador.", 403)
+            body = {
+                **body, "target": grant["target"], "project_id": grant["project_id"],
+                "task_id": grant["task_id"],
+            }
         target = valid_domain(body.get("target"))
         objective = body.get("objective")
         if not isinstance(objective, str) or not 10 <= len(objective.strip()) <= 1200:
@@ -232,10 +254,11 @@ def create_case():
         if not isinstance(ticket, str):
             raise AssessmentInvalid("Referencia de aprobación inválida.")
         if _researcher():
-            grant = _mandates().find_for_scope(
-                researcher_id=current_user()["id"],
-                target=target, task_id=task_id, project_id=project_id,
-            )
+            if grant is None:
+                grant = _mandates().find_for_scope(
+                    researcher_id=current_user()["id"],
+                    target=target, task_id=task_id, project_id=project_id,
+                )
             if not grant:
                 return _err("El administrador no aprobó este investigador, dominio y tarea.", 403)
             # A signed administrator mandate is the *only* approval reference

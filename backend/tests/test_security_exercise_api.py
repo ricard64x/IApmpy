@@ -96,6 +96,47 @@ class SecurityExerciseApiTests(unittest.TestCase):
             self.assertEqual(details.status_code, 200)
             self.assertEqual(len(details.get_json()["data"]), 1)
 
+    def test_modeling_links_the_task_from_the_selected_approval(self):
+        with self._stack(self.admin):
+            grant = self._grant(task=4321).get_json()["data"]
+        payload = {
+            "approval_id": grant["id"],
+            "objective": "Auditar vectores defensivos de seguridad",
+        }
+        endpoint = "/api/security-exercises/cases"
+        with self._stack(self.other):
+            self.assertEqual(self.client.post(endpoint, json=payload).status_code, 403)
+        with self._stack(self.researcher):
+            self.assertEqual(
+                self.client.post(endpoint, json={**payload, "task_id": 9999}).status_code,
+                422,
+            )
+            result = self.client.post(endpoint, json=payload)
+            self.assertEqual(result.status_code, 201, result.get_json())
+            case = result.get_json()["data"]
+            self.assertEqual(case["task_id"], 4321)
+            self.assertEqual(case["target"], "example.com")
+
+    def test_bridge_distinguishes_pending_scope_from_domain_mismatch(self):
+        case = {"task_id": 41, "target": "example.com"}
+        status = {"task_id": 41, "mode": "passive_https"}
+        with patch.object(api, "NandutestBridge") as bridge:
+            response = bridge.return_value.request
+            response.return_value = {**status, "approved_domain": "EXAMPLE.COM."}
+            self.assertEqual(api._read_bridge(case), response.return_value)
+
+            response.return_value = {**status, "approved_domain": ""}
+            with self.assertRaisesRegex(api.AssessmentInvalid, "dominio aprobado"):
+                api._read_bridge(case)
+
+            response.return_value = {**status, "approved_domain": "www.example.com"}
+            with self.assertRaisesRegex(api.AssessmentInvalid, "otro dominio"):
+                api._read_bridge(case)
+
+            response.return_value = {**status, "task_id": 42, "approved_domain": "example.com"}
+            with self.assertRaisesRegex(api.AssessmentInvalid, "vínculo válido"):
+                api._read_bridge(case)
+
     def test_admin_rejects_missing_nandutest_task_before_grant(self):
         from app.services.security_exercise import NandutestTaskNotFound
         with self._stack(self.admin):
