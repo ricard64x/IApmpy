@@ -96,14 +96,15 @@
               <p v-if="!selected.task_id">No hay tarea vinculada. Para comprobar el objetivo, autorizá una tarea en Ñandutest y asociá su ID al crear un nuevo expediente.</p>
               <template v-else>
                 <p>ID de tarea: <strong>#{{ selected.task_id }}</strong> · Dominio: <strong>{{ selected.target }}</strong></p>
-                <p>Estado de autorización: <strong>{{ selected.ndt_status.authorization_status || 'Sin consultar' }}</strong></p>
-                <p>Comprobaciones observadas: <strong>{{ selected.ndt_status.checks?.length || 0 }}</strong> · Hallazgos confirmados declarados: <strong>{{ selected.ndt_status.confirmed_findings_count ?? 'Sin consultar' }}</strong></p>
+                <p>Estado de autorización: <strong>{{ authorizationLabel }}</strong></p>
+                <p v-if="domainMissingConfirmed" class="authorization-warning" role="alert">La tarea vinculada todavía no tiene un dominio aprobado en Ñandutest. El administrador debe revisar su autorización y alcance.</p>
+                <p>Comprobaciones observadas: <strong>{{ authorizationConsulted ? (selected.ndt_status.checks?.length ?? 0) : 'Sin consultar' }}</strong> · Hallazgos confirmados declarados: <strong>{{ authorizationConsulted ? (selected.ndt_status.confirmed_findings_count ?? 'Sin datos') : 'Sin consultar' }}</strong></p>
                 <p v-if="selected.check_result.outcome">Último intento: <strong>{{ selected.check_result.outcome }}</strong> · modo {{ selected.check_result.mode }}</p>
                 <div class="run-controls">
                   <button type="button" class="outline" :disabled="working || !capabilities?.nandutest_bridge_configured" @click="refreshEvidence">
                     Consultar autorización y evidencias
                   </button>
-                  <button type="button" class="primary" :disabled="working || !selected.ndt_status.approved || !capabilities?.nandutest_bridge_configured || !canCheckSelected" @click="runPassiveCheck">
+                  <button type="button" class="primary" :disabled="working || !authorizationConsulted || domainMissingConfirmed || !selected.ndt_status.approved || !capabilities?.nandutest_bridge_configured || !canCheckSelected" @click="runPassiveCheck">
                     Ejecutar comprobación dentro de la autorización
                   </button>
                 </div>
@@ -125,6 +126,7 @@ import ResearchApprovals from '../components/ResearchApprovals.vue'
 import { useRoute } from 'vue-router'
 import service from '../api'
 import TenonderaShell from '../components/TenonderaShell.vue'
+import { authorizationPresentation } from '../utils/securityAuthorization.js'
 
 const route = useRoute()
 const isAdmin = computed(() => activeUser.value?.role === 'administrator')
@@ -145,7 +147,14 @@ const capabilities = ref(null)
 const error = ref('')
 const working = ref(false)
 const history = ref([])
-const bridgeStatus = computed(() => !selected.value?.task_id ? 'Sin vincular' : selected.value.ndt_status.approved ? 'Autorizada' : 'Pendiente')
+// Do not present an unqueried authorization as a confirmed missing scope.
+const authorizationState = computed(() =>
+  authorizationPresentation(selected.value?.ndt_status, selected.value?.task_id)
+)
+const authorizationConsulted = computed(() => authorizationState.value.consulted)
+const domainMissingConfirmed = computed(() => authorizationState.value.missingDomain)
+const authorizationLabel = computed(() => authorizationState.value.label)
+const bridgeStatus = computed(() => authorizationState.value.shortLabel)
 
 function applySelectedGrant() {
   const grant = activeGrants.value.find(item => item.id === selectedGrantId.value)
@@ -210,7 +219,7 @@ async function refreshEvidence() {
   finally { working.value = false }
 }
 async function runPassiveCheck() {
-  if (!selected.value?.ndt_status.approved || working.value) return
+  if (!authorizationConsulted.value || domainMissingConfirmed.value || !selected.value?.ndt_status?.approved || working.value) return
   // The administrator's existing mandate is sufficient; no repeated prompts.
   working.value = true
   error.value = ''
@@ -261,4 +270,13 @@ function downloadReport() {
 .real{padding:12px 24px 22px}.real p{font-size:12px;line-height:1.7;color:#5f7a8e}.real strong{color:#155274}.run-controls{display:flex;flex-wrap:wrap;gap:8px;margin-top:15px}.hint{color:#96632b!important}.report-note{padding:16px 24px;background:#f1f7fa;border-top:1px solid #e3edf3;font-size:11px;line-height:1.65;color:#58788a}
 @media(max-width:1100px){.layout{grid-template-columns:1fr}}
 @media(max-width:620px){.hero{padding:20px}.editor{padding:18px}.input-row{grid-template-columns:1fr}.stat-grid{padding:14px;grid-template-columns:1fr 1fr}.results-top{padding:18px}.vector-list{padding:7px 14px}.section-title{padding:17px 14px 7px}.real{padding:12px 14px 20px}.run-controls button{width:100%}}
+.authorization-warning {
+  margin: 8px 0;
+  border-left: 3px solid #b58022;
+  padding: 7px 10px;
+  background: #fff8e9;
+  color: #75500b;
+  font-size: 12px;
+  line-height: 1.5;
+}
 </style>

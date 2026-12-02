@@ -90,14 +90,24 @@ def _bridge_status(task_id, target):
 
 
 def _read_bridge(case):
+    """Consult scope without interpreting absent status fields as a denial.
+
+    A freshly created case has ndt_status={}. Only an authenticated GET that
+    explicitly reports approved_domain (including an empty value) can confirm
+    the scope state. "Sin consultar" and incomplete responses stay unverified.
+    """
     if case["task_id"] is None:
         raise AssessmentInvalid("Vinculá una tarea existente de Ñandutest para consultar evidencias reales.")
     status = _bridge_status(case["task_id"], case["target"])
+    unqueried = str(status.get("authorization_status") or "").strip().casefold() in {
+        "sin consultar", "sin verificar", "not_checked", "unqueried",
+    }
+    if unqueried or "approved_domain" not in status:
+        return {**status, "authorization_verification": "pending"}
+    result = {**status, "authorization_verification": "consulted"}
     if not status.get("approved_domain"):
-        raise AssessmentInvalid(
-            "La tarea vinculada todavía no tiene un dominio aprobado en Ñandutest."
-        )
-    return status
+        result["authorization_issue"] = "missing_approved_domain"
+    return result
 
 
 @security_exercise_bp.get("/capabilities")
@@ -330,6 +340,10 @@ def request_check(run_id):
     # never required. The administrator's scoped grant is sufficient.
     try:
         status = _read_bridge(case)
+        if status.get("authorization_verification") != "consulted":
+            return _err("Autorización pendiente de verificar con Ñandutest.", 409)
+        if status.get("authorization_issue") == "missing_approved_domain":
+            return _err("La tarea vinculada todavía no tiene un dominio aprobado en Ñandutest.", 409)
         if status.get("approved") is not True:
             return _err("Ñandutest no tiene un piloto vigente para este dominio; el administrador debe configurarlo.", 409)
         outcome = NandutestBridge().request(case["task_id"], "POST", {"domain": case["target"]})

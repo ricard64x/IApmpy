@@ -117,17 +117,38 @@ class SecurityExerciseApiTests(unittest.TestCase):
             self.assertEqual(case["task_id"], 4321)
             self.assertEqual(case["target"], "example.com")
 
-    def test_bridge_distinguishes_pending_scope_from_domain_mismatch(self):
+    def test_bridge_distinguishes_unqueried_from_confirmed_domain_absence(self):
         case = {"task_id": 41, "target": "example.com"}
         status = {"task_id": 41, "mode": "passive_https"}
         with patch.object(api, "NandutestBridge") as bridge:
             response = bridge.return_value.request
-            response.return_value = {**status, "approved_domain": "EXAMPLE.COM."}
-            self.assertEqual(api._read_bridge(case), response.return_value)
 
-            response.return_value = {**status, "approved_domain": ""}
-            with self.assertRaisesRegex(api.AssessmentInvalid, "dominio aprobado"):
-                api._read_bridge(case)
+            response.return_value = {**status, "approved_domain": "EXAMPLE.COM."}
+            valid = api._read_bridge(case)
+            self.assertEqual(valid["authorization_verification"], "consulted")
+            self.assertNotIn("authorization_issue", valid)
+
+            # Signed GET that explicitly returns an empty domain: a confirmed
+            # domain absence, not a speculative error from the empty case.
+            response.return_value = {
+                **status, "approved_domain": "", "approved": False,
+                "authorization_status": "pendiente_o_revocada",
+            }
+            missing = api._read_bridge(case)
+            self.assertEqual(missing["authorization_verification"], "consulted")
+            self.assertEqual(missing["authorization_issue"], "missing_approved_domain")
+
+            response.return_value = {**status, "approved": False}
+            incomplete = api._read_bridge(case)
+            self.assertEqual(incomplete["authorization_verification"], "pending")
+            self.assertNotIn("authorization_issue", incomplete)
+
+            response.return_value = {
+                **status, "approved_domain": "", "authorization_status": "Sin consultar",
+            }
+            unqueried = api._read_bridge(case)
+            self.assertEqual(unqueried["authorization_verification"], "pending")
+            self.assertNotIn("authorization_issue", unqueried)
 
             response.return_value = {**status, "approved_domain": "www.example.com"}
             with self.assertRaisesRegex(api.AssessmentInvalid, "otro dominio"):
@@ -136,6 +157,40 @@ class SecurityExerciseApiTests(unittest.TestCase):
             response.return_value = {**status, "task_id": 42, "approved_domain": "example.com"}
             with self.assertRaisesRegex(api.AssessmentInvalid, "vínculo válido"):
                 api._read_bridge(case)
+
+    def test_refresh_case41_only_claims_domain_absence_after_bridge_query(self):
+        with self._stack(self.admin):
+            created = self._create(task_id=41)
+            self.assertEqual(created.status_code, 201)
+            case = created.get_json()["data"]
+            self.assertEqual(case["ndt_status"], {})
+            endpoint = f"/api/security-exercises/cases/{case['id']}/refresh"
+            with patch.object(api, "NandutestBridge") as bridge:
+                bridge.return_value.request.return_value = {
+                    "task_id": 41, "mode": "passive_https", "approved": False,
+                    "approved_domain": "", "authorization_status": "pendiente_o_revocada",
+                    "checks": [], "confirmed_findings_count": 0,
+                }
+                refreshed = self.client.post(endpoint, json={})
+                self.assertEqual(refreshed.status_code, 200, refreshed.get_json())
+                ndt = refreshed.get_json()["data"]["ndt_status"]
+                self.assertEqual(ndt["authorization_verification"], "consulted")
+                self.assertEqual(ndt["authorization_issue"], "missing_approved_domain")
+                bridge.return_value.request.assert_called_once_with(41, "GET")
+
+    def test_check_does_not_run_when_signed_authorization_is_unverified(self):
+        with self._stack(self.admin):
+            created = self._create(task_id=41).get_json()["data"]
+            url = f"/api/security-exercises/cases/{created['id']}/check"
+            with patch.object(api, "NandutestBridge") as bridge:
+                bridge.return_value.request.return_value = {
+                    "task_id": 41, "mode": "passive_https", "approved": True,
+                    "authorization_status": "Sin consultar",
+                }
+                response = self.client.post(url, json={})
+                self.assertEqual(response.status_code, 409, response.get_json())
+                self.assertIn("pendiente de verificar", response.get_json()["error"])
+                bridge.return_value.request.assert_called_once_with(41, "GET")
 
     def test_admin_rejects_missing_nandutest_task_before_grant(self):
         from app.services.security_exercise import NandutestTaskNotFound
