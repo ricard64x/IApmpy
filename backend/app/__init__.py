@@ -89,6 +89,9 @@ def create_app(config_class=Config):
     from .api.security_exercise import security_exercise_bp
     app.register_blueprint(security_exercise_bp, url_prefix='/api/security-exercises')
     
+    from .api.cti import cti_bp
+    app.register_blueprint(cti_bp, url_prefix='/api/cti')
+
     # Resume saved ontology tasks after a web worker restart.
     from .services.ontology_queue import start_worker
     start_worker()

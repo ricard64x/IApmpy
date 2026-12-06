@@ -35,6 +35,8 @@ jobs:
           node --test frontend/tests/projectHistory.test.mjs
           node --test frontend/tests/dashboardJourney.test.mjs
           node --test frontend/tests/securityAuthorization.test.mjs
+      - name: Test local CTI import
+        run: python3 -m unittest discover -s tests -p 'test_cti_import.py' -v
       - name: Check Python syntax
         run: python3 -m compileall -q backend/app backend/wsgi.py backend/scripts/getangiru_bridge.py backend/scripts/run_lightweight_simulation.py
       - name: Validate vendored Cloudflare audit skill and frontend safety limits
