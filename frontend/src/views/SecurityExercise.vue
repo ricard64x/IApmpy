@@ -55,7 +55,7 @@
           </div>
           <div class="saved" v-if="history.length">
             <strong>Expedientes anteriores</strong>
-            <button v-for="c in history.slice(0, 6)" :key="c.id" type="button" @click="selected=c;error=''" class="saved-item">
+            <button v-for="c in history.slice(0, 6)" :key="c.id" type="button" @click="openCase(c)" :disabled="working" class="saved-item">
               <span>{{ c.target }}</span><small>{{ c.state }} · {{ c.id }}</small>
             </button>
           </div>
@@ -97,12 +97,13 @@
               <template v-else>
                 <p>ID de tarea: <strong>#{{ selected.task_id }}</strong> · Dominio: <strong>{{ selected.target }}</strong></p>
                 <p>Estado de autorización: <strong>{{ authorizationLabel }}</strong></p>
-                <p v-if="domainMissingConfirmed" class="authorization-warning" role="alert">La tarea vinculada todavía no tiene un dominio aprobado en Ñandutest. El administrador debe revisar su autorización y alcance.</p>
+                <p v-if="domainMissingConfirmed" class="authorization-warning" role="alert">Ñandutest informa que la tarea no tiene un dominio aprobado. El rol de administrador de Tenonderã no sustituye ese alcance.</p>
+                <p v-if="isAdmin && !authorizationConsulted" class="hint" role="status">La autorización técnica no se ha podido verificar en esta consulta. Actualizá el estado; no se habilitarán comprobaciones basadas en datos anteriores.</p>
                 <p>Comprobaciones observadas: <strong>{{ authorizationConsulted ? (selected.ndt_status.checks?.length ?? 0) : 'Sin consultar' }}</strong> · Hallazgos confirmados declarados: <strong>{{ authorizationConsulted ? (selected.ndt_status.confirmed_findings_count ?? 'Sin datos') : 'Sin consultar' }}</strong></p>
                 <p v-if="selected.check_result.outcome">Último intento: <strong>{{ selected.check_result.outcome }}</strong> · modo {{ selected.check_result.mode }}</p>
                 <div class="run-controls">
                   <button type="button" class="outline" :disabled="working || !capabilities?.nandutest_bridge_configured" @click="refreshEvidence">
-                    Consultar autorización y evidencias
+                    {{ working ? 'Procesando…' : (isAdmin ? 'Actualizar autorización existente y evidencias' : 'Consultar autorización y evidencias') }}
                   </button>
                   <button type="button" class="primary" :disabled="working || !authorizationConsulted || domainMissingConfirmed || !selected.ndt_status.approved || !capabilities?.nandutest_bridge_configured || !canCheckSelected" @click="runPassiveCheck">
                     Ejecutar comprobación dentro de la autorización
@@ -207,6 +208,15 @@ async function createCase() {
   } catch (e) { error.value = e.message || 'No se pudo modelar el objetivo.' }
   finally { working.value = false }
 }
+async function openCase(caseData) {
+  if (working.value) return
+  selected.value = caseData
+  error.value = ''
+  // Refresh only the existing scope and evidence, never approve or execute.
+  if (isAdmin.value && caseData.task_id && capabilities.value?.nandutest_bridge_configured) {
+    await refreshEvidence()
+  }
+}
 async function refreshEvidence() {
   if (!selected.value || working.value) return
   working.value = true
@@ -215,7 +225,11 @@ async function refreshEvidence() {
     const response = await service.post('/api/security-exercises/cases/' + encodeURIComponent(selected.value.id) + '/refresh', {})
     selected.value = response.data
     await loadCases()
-  } catch (e) { error.value = e.message || 'No se pudo consultar Ñandutest.' }
+  } catch (e) {
+    // Do not treat a cached authorization as current after a failed consultation.
+    if (selected.value) selected.value = { ...selected.value, ndt_status: {} }
+    error.value = e.message || 'No se pudo consultar Ñandutest.'
+  }
   finally { working.value = false }
 }
 async function runPassiveCheck() {
