@@ -120,3 +120,32 @@ class ControlTest(unittest.TestCase):
             last = page["items"][-1]["id"]
             self.assertEqual(self.client.get(one+"?before="+str(last)).json["items"][0]["id"], created.json["id"])
         self.remote.assert_not_called()
+
+    def test_chat_is_separate_from_commands(self):
+        url = "/api/getangiru/chat"
+        body = {"target":"tenondera", "prompt":"¿Y después?", "history":[
+            {"role":"user","content":"hola"},{"role":"assistant","content":"Buenas"}]}
+        with patch.object(ctl, "_answer", return_value="Activar aviso") as answer:
+            with patch.object(self, "actor", None):
+                self.assertEqual(self.client.post(url,json=body).status_code,403)
+            for bad in ({"history":[{"role":"system","content":"x"}]*2},
+                        {"target":"otro"}, {"prompt":" "}, {"history":body["history"]*5}):
+                self.assertEqual(self.client.post(url,json={**body, **bad}).status_code,400)
+            answer.assert_not_called()
+            reply = self.client.post(url,json=body)
+            self.assertEqual(reply.json, {"success":True, "message":"Activar aviso"})
+            self.assertEqual(answer.call_args.args[0][1:3], body["history"])
+            self.assertNotIn("mock", str(answer.call_args))
+            answer.side_effect = RuntimeError("private-token")
+            error = self.client.post(url,json=body)
+            self.assertEqual(error.status_code,503)
+            self.assertNotIn("private-token",error.get_data(as_text=True))
+            self.remote.assert_not_called()
+
+    def test_monitor_only_reads(self):
+        with patch.object(ctl, "interpret") as intent:
+            reply = self.send(prompt="Activar aviso", live=True)
+            self.assertTrue(reply.json["partial"])
+            self.assertNotIn("ticket",reply.json)
+            intent.assert_not_called()
+            self.assertEqual(len(self.remote.call_args.args),2)
