@@ -53,3 +53,28 @@ class ControlTest(unittest.TestCase):
         with patch.object(ctl, "interpret", return_value="invalid"):
             self.assertEqual(self.send(prompt="algo").status_code, 400)
         self.assertEqual(self.remote.call_count, 1)
+
+    def test_private_intent(self):
+        import hashlib
+        import hmac
+        from unittest.mock import Mock
+        from contextlib import ExitStack
+        def respond(url, headers, data, **options):
+            self.assertEqual(url, "http://sprite-getangiru._peer.internal:18081/v1/control/intent")
+            self.assertFalse(options["allow_redirects"])
+            secret = hmac.digest(b"x"*32, b"getangiru/control/v1", "sha256")
+            prefix = (headers["X-Time"]+"."+headers["X-Nonce"]+".").encode()
+            self.assertEqual(headers["X-Signature"], hmac.new(secret, prefix+data, hashlib.sha256).hexdigest())
+            proof = hmac.new(secret, b"reply."+prefix+b"status", hashlib.sha256).hexdigest()
+            response = Mock(status_code=200)
+            response.json.return_value = {"action":"status","proof":proof}
+            return response
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(ctl.os.environ, {"GETANGIRU_PUSH_SECRET":"x"*32}))
+            post = stack.enter_context(patch.object(ctl.requests.Session, "post", side_effect=respond))
+            self.assertEqual(ctl.interpret("cómo está"), "status")
+            post.side_effect = None
+            post.return_value.status_code = 200
+            post.return_value.json.return_value = {"action":"on","proof":"invalid"}
+            self.assertEqual(self.send(prompt="Estado").status_code, 409)
+            self.remote.assert_not_called()
