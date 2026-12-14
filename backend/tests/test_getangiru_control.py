@@ -88,3 +88,35 @@ class ControlTest(unittest.TestCase):
             post.return_value.json.return_value = {"action":"on","proof":"invalid"}
             self.assertEqual(self.send(prompt="Estado").status_code, 409)
             self.remote.assert_not_called()
+
+
+    def test_feature_inbox(self):
+        from tempfile import TemporaryDirectory
+        base = "/api/getangiru/features/"
+        one, two = base+"nandutest", base+"tenondera"
+        body = {"description": "Activar aviso"}
+        with TemporaryDirectory() as tmp, patch.object(ctl.Config, "UPLOAD_FOLDER", tmp):
+            for actor in (None, {"id":"B", "role":"analyst"}):
+                with patch.object(self, "actor", actor):
+                    for method in ("GET","POST","PATCH"):
+                        self.assertEqual(self.client.open(one, method=method, json=body).status_code, 403)
+            self.assertEqual(self.client.post(base+"other", json=body).status_code, 400)
+            for value in (" ", "x"*3001, None, []):
+                self.assertEqual(self.client.post(one, json={"description":value}).status_code, 400)
+            created = self.client.post(one, json=body)
+            self.assertEqual(created.status_code, 201)
+            self.assertEqual(self.client.post(one, json=body).json["id"], created.json["id"])
+            self.assertEqual(self.client.get(two).json["items"], [])
+            self.assertEqual(self.client.post(two, json=body).status_code, 201)
+            change = {"id":created.json["id"], "version":1, "state":"En revisión"}
+            self.assertEqual(self.client.patch(two, json=change).status_code, 409)
+            self.assertEqual(self.client.patch(one, json=change).status_code, 200)
+            self.assertEqual(self.client.patch(one, json=change).status_code, 409)
+            self.assertEqual(self.client.get(one).json["items"][0]["state"], "En revisión")
+            for i in range(10):
+                self.client.post(one, json={"description":str(i)})
+            page = self.client.get(one).json
+            self.assertTrue(page["more"])
+            last = page["items"][-1]["id"]
+            self.assertEqual(self.client.get(one+"?before="+str(last)).json["items"][0]["id"], created.json["id"])
+        self.remote.assert_not_called()
