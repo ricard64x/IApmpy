@@ -1,5 +1,6 @@
 """Administrative change broker. Model output is only an untrusted suggestion."""
 import os
+from threading import BoundedSemaphore
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -80,7 +81,7 @@ def run():
     signer = URLSafeTimedSerializer(current_app.secret_key, salt="getangiru-maintenance-v1")
     try:
         if "confirm" in body:
-            if not isinstance(body["confirm"], str) or not gh:
+            if body.get("live") is True or not isinstance(body["confirm"], str) or not gh:
                 raise ValueError()
             uid, dest, action, sha = signer.loads(body["confirm"], max_age=180)
             if uid != actor or dest != target or action not in ("on", "off"):
@@ -95,14 +96,21 @@ def run():
         prompt = body.get("prompt")
         if not isinstance(prompt, str) or not 0 < len(prompt.strip()) <= 500:
             raise ValueError()
-        action = interpret(prompt.strip())
+        # A live refresh is read-only even if the intent service is offline.
+        if body.get("live") is True:
+            action = "status"
+        else:
+            action = interpret(prompt.strip())
         if action == "status":
             lines = []
+            partial = False
             try:
                 lines.append("GitHub main · " + remote(base + "/commits/main", gh)["sha"][:10])
             except requests.HTTPError:
+                partial = True
                 lines.append("GitHub · límite de consultas alcanzado")
             except (ValueError, requests.RequestException, KeyError, TypeError):
+                partial = True
                 lines.append("GitHub sin respuesta")
             if fly:
                 try:
@@ -110,15 +118,20 @@ def run():
                     counts = Counter(row["state"] for row in rows)
                     lines.append("Fly.io · " + (", ".join(f"{n} {s}" for s, n in counts.items()) or "sin máquinas"))
                 except (ValueError, requests.RequestException, KeyError, TypeError):
+                    partial = True
                     lines.append("Fly.io sin respuesta")
             else:
+                partial = True
                 lines.append("Fly.io sin credencial de lectura")
-            return {"success": True, "message": " | ".join(lines)}
+            return {"success": True, "partial": partial, "message": " | ".join(lines)}
         if action not in ("on", "off"):
             return {"success": False, "error": "Usá Estado, Activar aviso o Retirar aviso."}, 400
         if not gh:
             return {"success": False, "error": "Falta la credencial de escritura de GitHub."}, 503
-        sha = remote(base + "/contents/" + FILE + "?ref=main", gh)["sha"]
+        try:
+            sha = remote(base + "/contents/" + FILE + "?ref=main", gh)["sha"]
+        except (ValueError, requests.RequestException, KeyError, TypeError):
+            return {"success": False, "error": "No se pudo leer el aviso en este repositorio. No se aplicaron cambios."}, 409
         verb = "Mostrar" if action == "on" else "Retirar"
         return {"success": True, "message": f"{verb} el aviso de mantenimiento en {repo} mediante un commit en main. ¿Confirmás?",
                 "ticket": signer.dumps([actor, target, action, sha])}
@@ -178,3 +191,58 @@ def features(target):
         if not changed:
             return {"success": False, "error": "Actualizá la lista antes de continuar."}, 409
         return {"success": True}
+
+# Text-only conversation. No tools, credentials, monitoring data or command dispatch.
+_chat_slots = BoundedSemaphore(2)
+
+
+def _answer(messages):
+    from ..utils.llm_client import LLMClient
+    llm = LLMClient()
+    llm.client = llm.client.with_options(timeout=40, max_retries=0)
+    return llm.chat(messages=messages, temperature=0.4, max_tokens=1200)
+
+
+@control.post("/api/getangiru/chat")
+def chat():
+    if not is_admin():
+        return {"success": False, "error": "Solo administradores."}, 403
+    if (request.content_length or 0) > 65536:
+        return {"success": False, "error": "Conversación demasiado larga."}, 413
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or body.get("target") not in ("nandutest", "tenondera"):
+        return {"success": False, "error": "Destino inválido."}, 400
+    prompt, history = body.get("prompt"), body.get("history", [])
+    if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 4000:
+        return {"success": False, "error": "Escribí entre 1 y 4000 caracteres."}, 400
+    if not isinstance(history, list) or len(history) > 8 or len(history) % 2:
+        return {"success": False, "error": "Historial inválido."}, 400
+    name = "Ñandutest" if body["target"] == "nandutest" else "Tenonderã"
+    messages = [{"role": "system", "content": (
+        f"Sos Getangiru, asistente conversacional en {name}. Respondé en el idioma del usuario. "
+        "Podés conversar de temas generales. No tenés herramientas, acceso a datos en vivo ni permisos "
+        "para efectuar cambios. Nunca afirmes haber ejecutado acciones o verificado sistemas. "
+        "El usuario puede consultar Estado o En vivo, gestionar avisos con confirmación y registrar "
+        "solicitudes en Funcionalidades. No solicites secretos ni inventes resultados. "
+        "Para ciberseguridad limitate a prevención, mitigación y gestión defensiva. "
+        "No facilites intrusiones, robo de credenciales, evasión o explotación de sistemas."
+    )}]
+    for i, item in enumerate(history):
+        role = "user" if i % 2 == 0 else "assistant"
+        if (not isinstance(item, dict) or item.get("role") != role
+                or not isinstance(item.get("content"), str) or not 1 <= len(item["content"]) <= 2000):
+            return {"success": False, "error": "Historial inválido."}, 400
+        messages.append({"role": role, "content": item["content"]})
+    messages.append({"role": "user", "content": prompt.strip()})
+    if not _chat_slots.acquire(blocking=False):
+        return {"success": False, "error": "Chat ocupado. Reintentá en unos segundos."}, 429
+    try:
+        answer = _answer(messages)
+        if not isinstance(answer, str) or not answer.strip():
+            raise ValueError()
+        return {"success": True, "message": answer.strip()}, 200, {"Cache-Control": "no-store"}
+    except Exception as exc:
+        current_app.logger.warning("Getangiru chat unavailable (%s)", type(exc).__name__)
+        return {"success": False, "error": "El modelo no respondió. Podés seguir consultando el estado."}, 503
+    finally:
+        _chat_slots.release()
