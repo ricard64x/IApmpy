@@ -44,7 +44,7 @@ async function send(confirm = false) {
 <template>
   <div v-if="maintenance" class="notice" role="status">Mantenimiento en curso. Algunas funciones pueden demorar.</div>
   <template v-if="activeUser?.role === 'administrator' && !activeUser.must_change_password">
-    <button class="launch" @click="open">Getangiru</button>
+    <button v-if="route.name === 'Dashboard' || route.name === 'Administration'" class="launch" @click="open">Getangiru</button>
     <dialog ref="dialog" aria-label="Getangiru" @close="reset">
       <button class="close" @click="dialog.close()" aria-label="Cerrar">×</button>
       <h2>Getangiru</h2>
@@ -71,7 +71,7 @@ button{cursor:pointer;font-size:13px}
 textarea{min-height:95px;resize:vertical}
 .launch,.primary{color:white;background:#095762;border:0}
 .launch,.notice{position:fixed;bottom:16px;right:16px;z-index:1000}
-.notice{bottom:65px;background:#fff3cb;padding:10px;max-width:90vw}
+.notice{pointer-events:none;bottom:65px;background:#fff3cb;padding:10px;max-width:90vw}
 .close{float:right}
 p{line-height:1.5;margin-bottom:10px}
 </style>
