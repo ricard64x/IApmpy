@@ -21,23 +21,43 @@ def remote(url, token="", payload=None):
     result = requests.request("GET" if payload is None else "PUT", url,
                               headers=headers, json=payload, timeout=8,
                               allow_redirects=False)
+    if result.status_code == 429:
+        raise requests.HTTPError(response=result)
     if result.status_code not in (200, 201):
         raise ValueError()
     return result.json()
 
 
 def interpret(prompt):
-    exact = ACTIONS.get(prompt.casefold())
-    if exact:
-        return exact
-    url = os.getenv("GETANGIRU_INTENT_URL", "")
-    token = os.getenv("GETANGIRU_INTENT_TOKEN")
-    if not url.startswith("https://") or not token:
-        return None
-    result = requests.post(url, headers={"Authorization": "Bearer " + token},
-                           json={"prompt": prompt, "actions": list(ACTIONS.values())},
-                           timeout=12, allow_redirects=False)
-    return result.json().get("action") if result.status_code == 200 else None
+    import hashlib
+    import hmac
+    import json
+    import secrets
+    import time
+
+    root = os.getenv("GETANGIRU_PUSH_SECRET", "").strip()
+    if len(root) < 32:
+        return ACTIONS.get(prompt.casefold())
+    secret = hmac.digest(root.encode(), b"getangiru/control/v1", "sha256")
+    ts, nonce = str(int(time.time())), secrets.token_hex(16)
+    prefix = (ts + "." + nonce + ".").encode()
+    raw = json.dumps({"prompt": prompt}, ensure_ascii=False).encode()
+    headers = {"Content-Type": "application/json", "X-Time": ts, "X-Nonce": nonce,
+               "X-Signature": hmac.new(secret, prefix + raw, hashlib.sha256).hexdigest()}
+    with requests.Session() as session:
+        session.trust_env = False
+        result = session.post("http://sprite-getangiru._peer.internal:18081/v1/control/intent",
+                              headers=headers, data=raw, timeout=6, allow_redirects=False)
+    if result.status_code != 200:
+        raise ValueError()
+    data = result.json()
+    action = data["action"]
+    if action not in ("status", "on", "off", "unknown"):
+        raise ValueError()
+    proof = hmac.new(secret, b"reply." + prefix + action.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(proof, data["proof"]):
+        raise ValueError()
+    return action
 
 
 @control.post("/api/getangiru/control")
@@ -76,6 +96,8 @@ def run():
             lines = []
             try:
                 lines.append("GitHub main · " + remote(base + "/commits/main", gh)["sha"][:10])
+            except requests.HTTPError:
+                lines.append("GitHub · límite de consultas alcanzado")
             except (ValueError, requests.RequestException, KeyError, TypeError):
                 lines.append("GitHub sin respuesta")
             if fly:
