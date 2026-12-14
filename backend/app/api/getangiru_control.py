@@ -1,5 +1,8 @@
 """Administrative change broker. Model output is only an untrusted suggestion."""
 import os
+import sqlite3
+from contextlib import closing
+from pathlib import Path
 from base64 import b64encode
 from collections import Counter
 
@@ -7,6 +10,7 @@ import requests
 from flask import Blueprint, current_app, request
 from itsdangerous import URLSafeTimedSerializer, BadData
 
+from ..config import Config
 from ..auth import is_admin, current_user
 
 control = Blueprint("getangiru_control", __name__)
@@ -120,3 +124,57 @@ def run():
                 "ticket": signer.dumps([actor, target, action, sha])}
     except (BadData, ValueError, KeyError, TypeError, requests.RequestException, AttributeError):
         return {"success": False, "error": "No se pudo verificar la operación. Revisá el estado antes de reintentar."}, 409
+
+# Feature requests are private records. They never enter the command interpreter.
+STATES = ("Recibida", "En revisión", "Planificada", "Implementada", "Descartada")
+
+
+@control.route("/api/getangiru/features/<target>", methods=["GET", "POST", "PATCH"])
+def features(target):
+    if not is_admin():
+        return {"success": False, "error": "Solo administradores."}, 403
+    if target not in TARGETS:
+        return {"success": False, "error": "Destino inválido."}, 400
+    body = request.get_json(silent=True) if request.method != "GET" else {}
+    if not isinstance(body, dict):
+        return {"success": False, "error": "Solicitud inválida."}, 400
+    actor = current_user()["id"]
+    folder = Path(Config.UPLOAD_FOLDER) / "getangiru"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with closing(sqlite3.connect(folder / "features.sqlite3", timeout=5)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute("""CREATE TABLE IF NOT EXISTS features (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT NOT NULL,
+            description TEXT NOT NULL, author TEXT NOT NULL, state TEXT NOT NULL,
+            created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_by TEXT,
+            updated TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, version INTEGER DEFAULT 1,
+            UNIQUE(target, author, description))""")
+        if request.method == "GET":
+            before = request.args.get("before", 0, type=int)
+            if not 0 <= before < 2**63:
+                return {"success": False, "error": "Página inválida."}, 400
+            rows = db.execute("""SELECT id,description,state,created,version FROM features
+                WHERE target=? AND (?=0 OR id<?) ORDER BY id DESC LIMIT 11""",
+                (target, before, before)).fetchall()
+            return {"success": True, "items": [dict(row) for row in rows[:10]],
+                    "more": len(rows) > 10}, 200, {"Cache-Control": "no-store"}
+        if request.method == "POST":
+            detail = body.get("description")
+            if not isinstance(detail, str) or not 1 <= len(detail.strip()) <= 3000:
+                return {"success": False, "error": "Escribí entre 1 y 3000 caracteres."}, 400
+            values = (target, actor, detail.strip())
+            inserted = db.execute("""INSERT INTO features(target,author,description,state)
+                VALUES(?,?,?,?) ON CONFLICT(target,author,description) DO NOTHING""",
+                (*values, STATES[0])).rowcount
+            row = db.execute("""SELECT id,state FROM features
+                WHERE target=? AND author=? AND description=?""", values).fetchone()
+            return {"success": True, "created": bool(inserted), **dict(row)}, 201 if inserted else 200
+        ident, version, state = body.get("id"), body.get("version"), body.get("state")
+        if state not in STATES or any(type(n) is not int or not 0 < n < 2**63 for n in (ident, version)):
+            return {"success": False, "error": "Datos inválidos."}, 400
+        changed = db.execute("""UPDATE features SET state=?,updated_by=?,updated=CURRENT_TIMESTAMP,
+            version=version+1 WHERE id=? AND target=? AND version=?""",
+            (state, actor, ident, target, version)).rowcount
+        if not changed:
+            return {"success": False, "error": "Actualizá la lista antes de continuar."}, 409
+        return {"success": True}
