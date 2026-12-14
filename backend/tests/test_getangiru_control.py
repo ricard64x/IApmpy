@@ -1,6 +1,6 @@
 import unittest
 from unittest.mock import patch
-from flask import Flask
+from flask import Flask, g
 from app.api import getangiru_control as ctl
 
 
@@ -9,6 +9,13 @@ class ControlTest(unittest.TestCase):
         app = Flask(__name__)
         app.secret_key = "test-only"
         app.register_blueprint(ctl.control)
+        self.actor = {"id": "A", "role": "administrator"}
+
+        @app.before_request
+        def bind_test_actor():
+            # Match the request context populated by install_auth in production.
+            g.tenondera_user = self.actor
+
         self.client = app.test_client()
         env = patch.dict(ctl.os.environ, {"GETANGIRU_GH_NANDUTEST": "mock",
                                           "GETANGIRU_GH_TENONDERA": "mock"}, clear=True)
@@ -22,8 +29,11 @@ class ControlTest(unittest.TestCase):
         return self.client.post("/api/getangiru/control", json=dict(body, target=target))
 
     def test_permissions(self):
-        with patch.object(ctl, "is_admin", return_value=False):
-            self.assertEqual(self.send(prompt="Estado").status_code, 403)
+        for actor in (None, {"id": "C", "role": "analyst"}, {"id": "D", "role": "researcher"}):
+            with self.subTest(actor=actor), patch.object(self, "actor", actor):
+                self.assertEqual(self.send(prompt="Estado").status_code, 403)
+                self.assertEqual(self.send(prompt="Activar aviso").status_code, 403)
+                self.assertEqual(self.send(confirm="invalid").status_code, 403)
         self.assertEqual(self.send("otro", prompt="Estado").status_code, 400)
         self.assertEqual(self.send(prompt="otro").status_code, 400)
         self.remote.assert_not_called()
@@ -31,7 +41,7 @@ class ControlTest(unittest.TestCase):
     def test_ticket(self):
         ticket = self.send(prompt="Activar aviso").json["ticket"]
         self.assertEqual(self.send("tenondera", confirm=ticket).status_code, 409)
-        with patch.object(ctl, "current_user", return_value={"id":"B"}):
+        with patch.object(self, "actor", {"id": "B", "role": "administrator"}):
             self.assertEqual(self.send(confirm=ticket).status_code, 409)
         with patch("time.time", return_value=4000000000):
             self.assertEqual(self.send(confirm=ticket).status_code, 409)
