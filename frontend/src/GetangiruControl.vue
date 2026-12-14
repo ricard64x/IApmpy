@@ -53,7 +53,7 @@ async function send(confirm = false) {
           <option value="tenondera">Tenonderã</option><option value="nandutest">Ñandutest</option>
         </select>
         <textarea v-model="prompt" required maxlength="500" :disabled="busy" aria-label="Solicitud" placeholder="Consultá el estado o gestioná el aviso de mantenimiento." />
-        <small>El texto libre se envía a Getangiru si está configurado. Omití datos sensibles.</small>
+        <small>Getangiru interpreta el texto en la red privada. Omití datos sensibles.</small>
         <div><button v-for="item in ['Estado','Activar aviso','Retirar aviso']" :key="item" type="button" :disabled="busy" @click="prompt=item">{{ item }}</button></div>
         <button class="primary" :disabled="busy">{{ busy ? 'Consultando…' : 'Enviar' }}</button>
       </form>
